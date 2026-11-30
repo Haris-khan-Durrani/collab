@@ -604,8 +604,8 @@
 
             <!-- Right 1 Col: Today's & Upcoming Meetings & Agendas -->
             <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden flex flex-col justify-between">
-              <div>
-                <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between bg-slate-50/60 dark:bg-slate-800/60">
+              <div class="flex-1 flex flex-col min-h-0">
+                <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between bg-slate-50/60 dark:bg-slate-800/60 shrink-0">
                   <div>
                     <div class="flex items-center gap-2">
                       <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
@@ -618,7 +618,7 @@
                   </button>
                 </div>
 
-                <div id="overview-meetings-list" class="p-4 space-y-3 max-h-80 overflow-y-auto custom-scrollbar"></div>
+                <div id="overview-meetings-list" class="p-4 space-y-3 flex-1 min-h-[420px] max-h-[620px] overflow-y-auto custom-scrollbar"></div>
               </div>
 
               <div class="px-5 py-3 bg-slate-50/70 dark:bg-slate-900/40 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
