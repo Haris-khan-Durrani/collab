@@ -819,13 +819,17 @@ async function runAutomatedCronJobs(isManual = false) {
     const now = new Date();
     const todayStr = getLocalDateStr(now);
     const todayNoon = new Date(todayStr + 'T12:00:00Z');
+    const uaeHour = Number(getLocalTimeStr(now).substring(0, 2));
+    const isBusinessHours = (uaeHour >= 9 && uaeHour < 19); // Strictly 9:00 AM – 7:00 PM UAE (never 12 AM midnight!)
     const calCfg = await getHolidayCalendarConfig();
     const todayOffInfo = getOffDayInfo(todayStr, calCfg);
 
     // ----------------------------------------------------
-    // JOB 1: PROCESS RECURRING TASKS (recurring_tasks table)
+    // JOB 1: PROCESS RECURRING TASKS (recurring_tasks table — 9 AM to 7 PM UAE only)
     // ----------------------------------------------------
-    if (todayOffInfo.isOff && calCfg.pause_recurring_tasks) {
+    if (!isBusinessHours && !isManual) {
+      // Quiet hours (7 PM – 9 AM UAE): wait until 9:00 AM UAE so nobody is disturbed at midnight
+    } else if (todayOffInfo.isOff && calCfg.pause_recurring_tasks) {
       const skipKey = `skip_rec_${todayStr}`;
       if (!cronState.sentMeetingAlertKeys.has(skipKey)) {
         cronState.sentMeetingAlertKeys.add(skipKey);
@@ -1003,189 +1007,168 @@ async function runAutomatedCronJobs(isManual = false) {
 
         summary.recurringMeetingsCreated = (summary.recurringMeetingsCreated || 0) + 1;
         cronState.recurringMeetingsProcessed = (cronState.recurringMeetingsProcessed || 0) + 1;
-        addCronLog('RECURRING_MEETING', `Auto-scheduled ${rule.frequency} ${rule.scope || 'team'} meeting "${rule.title}" (#${newMeetingId}) for ${nextTargetDate}`);
+        addCronLog('RECURRING_MEETING', `Silently seeded ${rule.frequency} ${rule.scope || 'team'} meeting "${rule.title}" (#${newMeetingId}) for ${nextTargetDate} (reminders handled 1 day & 1 hour before during 9 AM–7 PM UAE)`);
+      }
+    }
 
-        // Email immediately only if it is for today (otherwise Job 4 will auto-email 1 day before)
-        const scopeBadge = rule.scope === 'individual' ? 'Individual 1-on-1 Meeting' : 'Team Meeting';
-        if (nextTargetDate === todayStr && pUserIds.length > 0) {
+    // ----------------------------------------------------
+    // JOB 4: 1-DAY-BEFORE ADVANCE MEETING REMINDER (Strictly 9:00 AM – 7:00 PM UAE, skips off-days/holidays)
+    // Fires ONCE the day before a meeting (not at 12:00 AM midnight, and never daily for weekly meetings)
+    // ----------------------------------------------------
+    if (isBusinessHours && !(todayOffInfo.isOff && calCfg.pause_recurring_meetings)) {
+      const tomorrowStr = addDaysToDateStr(todayStr, 1);
+      const [tomorrowMeetings] = await pool.query(`
+        SELECT m.*
+        FROM meetings m
+        WHERE DATE(m.start_date_time) = ?
+      `, [tomorrowStr]);
+
+      for (const tm of tomorrowMeetings) {
+        const rec = govStore.records[tm.id] || {};
+        if (rec.day_before_reminder_sent || rec.status === 'completed') continue;
+        // Skip redundant 1-day-before reminder if this meeting was just scheduled today (already notified on creation)
+        const createdDateStr = tm.created_at ? String(tm.created_at).substring(0, 10) : '';
+        if (createdDateStr === todayStr && !rec.recurring_rule_id) continue;
+
+        const alert1dKey = `meeting_1day_${tm.id}_${String(tm.start_date_time).substring(0, 10)}`;
+        if (cronState.sentMeetingAlertKeys.has(alert1dKey)) continue;
+        cronState.sentMeetingAlertKeys.add(alert1dKey);
+
+        const mDateStr = String(tm.start_date_time).substring(0, 10);
+        const mStartStr = formatTime12h(String(tm.start_date_time).substring(11, 16));
+        const mEndStr = formatTime12h(String(tm.end_date_time).substring(11, 16));
+
+        const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [tm.id]);
+        const pIds = mUsers.map(u => u.user_id);
+
+        if (pIds.length > 0) {
           await notifyUsersAndSendEmail({
-            workspace_id: rule.workspace_id || 5,
-            from_user_id: rule.creator_id || 1,
+            workspace_id: tm.workspace_id,
+            from_user_id: Number(tm.user_id) || 1,
             type: 'meeting',
-            type_id: newMeetingId,
-            action: 'recurring_meeting',
-            title: `[Recurring ${scopeBadge}] ${rule.title}`,
-            message: `Automated ${rule.frequency} meeting "${rule.title}" is scheduled for today (${nextTargetDate}) from ${formatTime12h(rule.start_time)} to ${formatTime12h(rule.end_time)}. Please attend on time.`,
-            emailSubject: `📅 [Auto-Scheduled ${scopeBadge}] ${rule.title} — Today (${formatTime12h(rule.start_time)})`,
+            type_id: tm.id,
+            action: 'day_before_reminder',
+            title: `Reminder: Meeting Tomorrow — ${tm.title}`,
+            message: `Advance reminder: "${tm.title}" is scheduled for tomorrow (${mDateStr}) from ${mStartStr} to ${mEndStr}.`,
+            emailSubject: `⏰ [1-Day Advance Reminder] Meeting Tomorrow: ${tm.title} (${mDateStr})`,
             emailHtml: `
-              <p>This is an automated invitation for your recurring <strong>${rule.frequency} ${scopeBadge.toLowerCase()}</strong> scheduled for today:</p>
-              <div style="background: #f0fdf4; padding: 16px; border-left: 4px solid #10b981; margin: 14px 0;">
-                <p style="margin: 0 0 6px 0;"><strong>Agenda / Title:</strong> ${rule.title}</p>
-                <p style="margin: 0 0 6px 0;"><strong>Type:</strong> ${scopeBadge} (${rule.frequency})</p>
-                <p style="margin: 0 0 6px 0;"><strong>Date:</strong> ${nextTargetDate}</p>
-                <p style="margin: 0;"><strong>Time Slot:</strong> ${formatTime12h(rule.start_time)} – ${formatTime12h(rule.end_time)}</p>
+              <p>This is an automated <strong>1-Day Advance Reminder</strong> that you have a scheduled meeting tomorrow:</p>
+              <div style="background: #f8fafc; padding: 16px; border-left: 4px solid #059669; margin: 14px 0;">
+                <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${tm.title}</p>
+                <p style="margin: 0 0 6px 0;"><strong>Tomorrow's Date:</strong> ${mDateStr}</p>
+                <p style="margin: 0;"><strong>Time Slot:</strong> ${mStartStr} – ${mEndStr}</p>
               </div>
-              <p style="font-size: 13px; color: #334155;"><strong>Note:</strong> Attendance and Minutes of Meeting (MoM) will be recorded during/after this session for the monthly executive review.</p>
+              <p style="font-size: 13px; color: #334155;">Please prepare your updates and highlights. Attendance will be marked on the Weekly Meeting Calendar.</p>
             `,
-            user_ids: pUserIds,
+            user_ids: pIds,
             send_email: true
           });
         }
 
-        if (nextTargetDate === todayStr && ruleGuests.length > 0) {
-          await sendEmailToGuests(ruleGuests, {
-            subject: `📅 [Meeting Invitation] ${rule.title} — Today (${formatTime12h(rule.start_time)})`,
+        const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
+        if (guestsList.length > 0) {
+          await sendEmailToGuests(guestsList, {
+            subject: `⏰ [1-Day Advance Reminder] Meeting Tomorrow: ${tm.title} (${mDateStr})`,
             html: `
-              <p>You are invited as a guest to today's recurring <strong>${rule.frequency} ${scopeBadge.toLowerCase()}</strong>:</p>
-              <div style="background: #f0fdf4; padding: 16px; border-left: 4px solid #10b981; margin: 14px 0;">
-                <p style="margin: 0 0 6px 0;"><strong>Agenda / Title:</strong> ${rule.title}</p>
-                <p style="margin: 0 0 6px 0;"><strong>Date:</strong> ${nextTargetDate}</p>
-                <p style="margin: 0;"><strong>Time Slot:</strong> ${formatTime12h(rule.start_time)} – ${formatTime12h(rule.end_time)}</p>
+              <p>This is an automated <strong>1-Day Advance Reminder</strong> that you are invited as a guest to tomorrow's meeting:</p>
+              <div style="background: #f8fafc; padding: 16px; border-left: 4px solid #059669; margin: 14px 0;">
+                <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${tm.title}</p>
+                <p style="margin: 0 0 6px 0;"><strong>Tomorrow's Date:</strong> ${mDateStr}</p>
+                <p style="margin: 0;"><strong>Time Slot:</strong> ${mStartStr} – ${mEndStr}</p>
               </div>
             `
           });
         }
+
+        govStore.records[tm.id] = {
+          ...rec,
+          meeting_id: tm.id,
+          day_before_reminder_sent: true,
+          day_before_reminder_sent_at: getLocalDateTimeStr()
+        };
+        govModified = true;
+        summary.meetingAlerts++;
+        cronState.meetingAlertsSent++;
+        addCronLog('1DAY_REMINDER', `Sent 1-day-before advance reminder for "${tm.title}" (${mDateStr}) to ${pIds.length} member(s) & ${guestsList.length} guest(s)`);
       }
     }
 
     // ----------------------------------------------------
-    // JOB 4: 1-DAY-BEFORE ADVANCE MEETING REMINDER (Team Members & Guests — UAE Time)
-    // Automatically emails & notifies team members and external guests 1 day before a scheduled meeting
+    // JOB 5: SAME-DAY 1-HOUR-BEFORE MEETING ALERT (Strictly 9:00 AM – 7:00 PM UAE)
+    // Fires ONCE within 60 minutes before the meeting start time (persisted so restarts never duplicate)
     // ----------------------------------------------------
-    const tomorrowStr = addDaysToDateStr(todayStr, 1);
-    const [tomorrowMeetings] = await pool.query(`
-      SELECT m.*
-      FROM meetings m
-      WHERE DATE(m.start_date_time) = ?
-    `, [tomorrowStr]);
+    if (isBusinessHours) {
+      const [upcomingMeetings] = await pool.query(`
+        SELECT m.*
+        FROM meetings m
+        WHERE DATE(m.start_date_time) = ?
+          AND TIMESTAMPDIFF(MINUTE, ?, m.start_date_time) BETWEEN 0 AND 60
+      `, [todayStr, nowUaeDateTimeStr]);
 
-    for (const tm of tomorrowMeetings) {
-      const rec = govStore.records[tm.id] || {};
-      if (rec.day_before_reminder_sent) continue;
-      const alert1dKey = `meeting_1day_${tm.id}_${String(tm.start_date_time).substring(0, 10)}`;
-      if (cronState.sentMeetingAlertKeys.has(alert1dKey)) continue;
-      cronState.sentMeetingAlertKeys.add(alert1dKey);
+      for (const mt of upcomingMeetings) {
+        const rec = govStore.records[mt.id] || {};
+        if (rec.hour_before_reminder_sent || rec.status === 'completed') continue;
 
-      const mDateStr = String(tm.start_date_time).substring(0, 10);
-      const mStartStr = formatTime12h(String(tm.start_date_time).substring(11, 16));
-      const mEndStr = formatTime12h(String(tm.end_date_time).substring(11, 16));
+        const alertKey = `meeting_1hr_${mt.id}_${todayStr}`;
+        if (cronState.sentMeetingAlertKeys.has(alertKey)) continue;
+        cronState.sentMeetingAlertKeys.add(alertKey);
 
-      const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [tm.id]);
-      const pIds = mUsers.map(u => u.user_id);
+        const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [mt.id]);
+        const pIds = mUsers.map(u => u.user_id);
+        const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
+        const mStartStr = formatTime12h(String(mt.start_date_time).substring(11, 16));
+        const mEndStr = formatTime12h(String(mt.end_date_time).substring(11, 16));
 
-      if (pIds.length > 0) {
-        await notifyUsersAndSendEmail({
-          workspace_id: tm.workspace_id,
-          from_user_id: Number(tm.user_id) || 1,
-          type: 'meeting',
-          type_id: tm.id,
-          action: 'day_before_reminder',
-          title: `Reminder: Meeting Tomorrow — ${tm.title}`,
-          message: `Advance reminder: "${tm.title}" is scheduled for tomorrow (${mDateStr}) from ${mStartStr} to ${mEndStr}.`,
-          emailSubject: `⏰ [1-Day Advance Reminder] Meeting Tomorrow: ${tm.title} (${mDateStr})`,
-          emailHtml: `
-            <p>This is an automated <strong>1-Day Advance Reminder</strong> that you have a scheduled meeting tomorrow:</p>
-            <div style="background: #f8fafc; padding: 16px; border-left: 4px solid #059669; margin: 14px 0;">
-              <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${tm.title}</p>
-              <p style="margin: 0 0 6px 0;"><strong>Tomorrow's Date:</strong> ${mDateStr}</p>
-              <p style="margin: 0;"><strong>Time Slot:</strong> ${mStartStr} – ${mEndStr}</p>
-            </div>
-            <p style="font-size: 13px; color: #334155;">Please prepare your updates and highlights. Attendance will be marked on the Weekly Meeting Calendar.</p>
-          `,
-          user_ids: pIds,
-          send_email: true
-        });
+        if (pIds.length > 0) {
+          await notifyUsersAndSendEmail({
+            workspace_id: mt.workspace_id,
+            from_user_id: Number(mt.user_id) || 1,
+            type: 'meeting',
+            type_id: mt.id,
+            action: 'starting_soon',
+            title: `Meeting Starting Soon (1 Hr): ${mt.title}`,
+            message: `Reminder: Your meeting "${mt.title}" is scheduled today from ${mStartStr} to ${mEndStr}.`,
+            emailSubject: `⏰ [Starting Soon] ${mt.title} — Today at ${mStartStr}`,
+            emailHtml: `
+              <p>This is your <strong>1-hour reminder</strong> that your scheduled meeting is starting soon:</p>
+              <div style="background: #f0fdf4; padding: 14px; border-left: 4px solid #10b981; margin: 14px 0;">
+                <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${mt.title}</p>
+                <p style="margin: 0;"><strong>Time Slot:</strong> ${todayStr} (${mStartStr} – ${mEndStr})</p>
+              </div>
+            `,
+            user_ids: pIds,
+            send_email: true
+          });
+        }
+        if (guestsList.length > 0) {
+          await sendEmailToGuests(guestsList, {
+            subject: `⏰ [Starting Soon] ${mt.title} — Today at ${mStartStr}`,
+            html: `
+              <p>Friendly reminder that your scheduled meeting is starting within 1 hour:</p>
+              <div style="background: #f0fdf4; padding: 14px; border-left: 4px solid #10b981; margin: 14px 0;">
+                <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${mt.title}</p>
+                <p style="margin: 0;"><strong>Time Slot:</strong> ${todayStr} (${mStartStr} – ${mEndStr})</p>
+              </div>
+            `
+          });
+        }
+        govStore.records[mt.id] = {
+          ...rec,
+          meeting_id: mt.id,
+          hour_before_reminder_sent: true,
+          hour_before_reminder_sent_at: getLocalDateTimeStr()
+        };
+        govModified = true;
+        if (pIds.length > 0 || guestsList.length > 0) {
+          summary.meetingAlerts++;
+          cronState.meetingAlertsSent++;
+          addCronLog('MEETING_ALERT', `Dispatched 1-hour-before meeting alert for "${mt.title}" (${mStartStr})`);
+        }
       }
-
-      const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
-      if (guestsList.length > 0) {
-        await sendEmailToGuests(guestsList, {
-          subject: `⏰ [1-Day Advance Reminder] Meeting Tomorrow: ${tm.title} (${mDateStr})`,
-          html: `
-            <p>This is an automated <strong>1-Day Advance Reminder</strong> that you are invited as a guest to tomorrow's meeting:</p>
-            <div style="background: #f8fafc; padding: 16px; border-left: 4px solid #059669; margin: 14px 0;">
-              <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${tm.title}</p>
-              <p style="margin: 0 0 6px 0;"><strong>Tomorrow's Date:</strong> ${mDateStr}</p>
-              <p style="margin: 0;"><strong>Time Slot:</strong> ${mStartStr} – ${mEndStr}</p>
-            </div>
-          `
-        });
-      }
-
-      govStore.records[tm.id] = {
-        ...rec,
-        meeting_id: tm.id,
-        day_before_reminder_sent: true,
-        day_before_reminder_sent_at: new Date().toISOString()
-      };
-      govModified = true;
-      summary.meetingAlerts++;
-      cronState.meetingAlertsSent++;
-      addCronLog('1DAY_REMINDER', `Sent 1-day-before advance reminder for "${tm.title}" (${mDateStr}) to ${pIds.length} member(s) & ${guestsList.length} guest(s)`);
     }
 
     if (govModified) {
       await saveMeetingGovernanceStore(govStore);
-    }
-
-    // ----------------------------------------------------
-    // JOB 5: UPCOMING TODAY'S MEETINGS ALERT (Within 30 mins — UAE Time)
-    // ----------------------------------------------------
-    const [upcomingMeetings] = await pool.query(`
-      SELECT m.*
-      FROM meetings m
-      WHERE DATE(m.start_date_time) = ?
-        AND TIMESTAMPDIFF(MINUTE, ?, m.start_date_time) BETWEEN -5 AND 30
-    `, [todayStr, nowUaeDateTimeStr]);
-
-    for (const mt of upcomingMeetings) {
-      const alertKey = `meeting_${mt.id}_${todayStr}`;
-      if (cronState.sentMeetingAlertKeys.has(alertKey)) continue;
-      cronState.sentMeetingAlertKeys.add(alertKey);
-
-      const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [mt.id]);
-      const pIds = mUsers.map(u => u.user_id);
-      const rec = govStore.records[mt.id] || {};
-      const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
-
-      if (pIds.length > 0) {
-        await notifyUsersAndSendEmail({
-          workspace_id: mt.workspace_id,
-          from_user_id: Number(mt.user_id) || 1,
-          type: 'meeting',
-          type_id: mt.id,
-          action: 'starting_soon',
-          title: `Meeting Starting Soon: ${mt.title}`,
-          message: `Meeting "${mt.title}" is scheduled at ${String(mt.start_date_time).substring(11, 16)}.`,
-          emailSubject: `📅 Meeting Starting Soon: ${mt.title}`,
-          emailHtml: `
-            <p>Your scheduled meeting/agenda is starting soon:</p>
-            <div style="background: #f0fdf4; padding: 14px; border-left: 4px solid #10b981; margin: 14px 0;">
-              <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${mt.title}</p>
-              <p style="margin: 0;"><strong>Time:</strong> ${mt.start_date_time} to ${mt.end_date_time}</p>
-            </div>
-          `,
-          user_ids: pIds,
-          send_email: true
-        });
-      }
-      if (guestsList.length > 0) {
-        await sendEmailToGuests(guestsList, {
-          subject: `📅 Meeting Starting Soon: ${mt.title}`,
-          html: `
-            <p>Your scheduled meeting is starting within 30 minutes:</p>
-            <div style="background: #f0fdf4; padding: 14px; border-left: 4px solid #10b981; margin: 14px 0;">
-              <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${mt.title}</p>
-              <p style="margin: 0;"><strong>Time:</strong> ${mt.start_date_time} to ${mt.end_date_time}</p>
-            </div>
-          `
-        });
-      }
-      if (pIds.length > 0 || guestsList.length > 0) {
-        summary.meetingAlerts++;
-        cronState.meetingAlertsSent++;
-        addCronLog('MEETING_ALERT', `Dispatched upcoming meeting alert for "${mt.title}"`);
-      }
     }
 
     // ----------------------------------------------------
