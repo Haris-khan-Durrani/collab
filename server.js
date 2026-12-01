@@ -363,6 +363,224 @@ async function sendOpenWaText({ phone, text, idempotencyKey = null, cfgOverride 
   }
 }
 
+// ==========================================
+// GOOGLE CALENDAR API & ICS CALENDAR ENGINE
+// Stored in `settings` (variable = 'ceo_google_calendar_settings')
+// ==========================================
+async function getGoogleCalendarSettings() {
+  const defaults = {
+    enabled: false,
+    client_id: '',
+    client_secret: '',
+    calendar_id: 'primary',
+    access_token: '',
+    refresh_token: '',
+    token_expiry: 0,
+    connected_email: '',
+    sync_meetings: true,
+    sync_tasks: false,
+    feed_secret: ''
+  };
+  try {
+    const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_google_calendar_settings' LIMIT 1");
+    if (!rows.length || !rows[0].value) return defaults;
+    const parsed = JSON.parse(rows[0].value);
+    return {
+      ...defaults,
+      ...parsed,
+      enabled: Boolean(parsed.enabled),
+      sync_meetings: parsed.sync_meetings !== false,
+      sync_tasks: Boolean(parsed.sync_tasks),
+      calendar_id: String(parsed.calendar_id || 'primary').trim() || 'primary'
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+async function saveGoogleCalendarSettings(input) {
+  const current = await getGoogleCalendarSettings();
+  const incomingSecret = input.client_secret !== undefined ? String(input.client_secret).trim() : '';
+  const finalClientSecret = (!incomingSecret || incomingSecret.startsWith('••••')) ? current.client_secret : incomingSecret;
+  const clean = {
+    enabled: input.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
+    client_id: input.client_id !== undefined ? String(input.client_id).trim() : current.client_id,
+    client_secret: finalClientSecret,
+    calendar_id: input.calendar_id !== undefined ? (String(input.calendar_id).trim() || 'primary') : current.calendar_id,
+    access_token: input.access_token !== undefined ? String(input.access_token) : current.access_token,
+    refresh_token: input.refresh_token !== undefined ? String(input.refresh_token) : current.refresh_token,
+    token_expiry: input.token_expiry !== undefined ? Number(input.token_expiry) : current.token_expiry,
+    connected_email: input.connected_email !== undefined ? String(input.connected_email) : current.connected_email,
+    sync_meetings: input.sync_meetings !== undefined ? Boolean(input.sync_meetings) : current.sync_meetings,
+    sync_tasks: input.sync_tasks !== undefined ? Boolean(input.sync_tasks) : current.sync_tasks,
+    feed_secret: current.feed_secret || crypto.randomBytes(16).toString('hex')
+  };
+  const jsonStr = JSON.stringify(clean);
+  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_google_calendar_settings' LIMIT 1");
+  if (rows.length) {
+    await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_google_calendar_settings'", [jsonStr]);
+  } else {
+    await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_google_calendar_settings', ?, NOW(), NOW())", [jsonStr]);
+  }
+  return clean;
+}
+
+async function getValidGoogleAccessToken(cfgOverride = null) {
+  const cfg = cfgOverride || await getGoogleCalendarSettings();
+  if (!cfg.client_id || !cfg.client_secret || !cfg.refresh_token) return null;
+  if (cfg.access_token && cfg.token_expiry && Date.now() < cfg.token_expiry - 60000) {
+    return cfg.access_token;
+  }
+  try {
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cfg.client_id,
+        client_secret: cfg.client_secret,
+        refresh_token: cfg.refresh_token,
+        grant_type: 'refresh_token'
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.access_token) {
+      addCronLog('GCAL_ERR', `Token refresh failed: ${data.error_description || data.error || resp.status}`);
+      return null;
+    }
+    const expiry = Date.now() + (Number(data.expires_in || 3500) * 1000);
+    await saveGoogleCalendarSettings({ access_token: data.access_token, token_expiry: expiry });
+    return data.access_token;
+  } catch (err) {
+    addCronLog('GCAL_ERR', `Token refresh error: ${err.message}`);
+    return null;
+  }
+}
+
+async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, endTime, description = '', attendeeEmails = [], existingEventId = null }) {
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    if (!cfg.enabled || !cfg.sync_meetings || !cfg.refresh_token) return null;
+    const token = await getValidGoogleAccessToken(cfg);
+    if (!token) return null;
+
+    const calId = encodeURIComponent(cfg.calendar_id || 'primary');
+    const st = String(startTime || '10:00').substring(0, 5);
+    const en = String(endTime || '11:00').substring(0, 5);
+    const body = {
+      summary: title,
+      description: description || `Scheduled via Task Manager (Meeting #${meetingId})`,
+      start: { dateTime: `${date}T${st}:00+04:00`, timeZone: APP_TIMEZONE },
+      end: { dateTime: `${date}T${en}:00+04:00`, timeZone: APP_TIMEZONE },
+      attendees: [...new Set((attendeeEmails || []).filter(e => e && String(e).includes('@')).map(e => String(e).trim()))].map(email => ({ email })),
+      reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }, { method: 'email', minutes: 60 }] }
+    };
+
+    const url = existingEventId
+      ? `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(existingEventId)}?sendUpdates=all`
+      : `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?sendUpdates=all`;
+    const method = existingEventId ? 'PATCH' : 'POST';
+
+    const resp = await fetch(url, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      addCronLog('GCAL_ERR', `Failed to sync meeting #${meetingId}: ${data.error?.message || resp.status}`);
+      return null;
+    }
+    addCronLog('GCAL', `${existingEventId ? 'Updated' : 'Created'} Google Calendar event for "${title}" (${date})`);
+    return { eventId: data.id, htmlLink: data.htmlLink || null };
+  } catch (err) {
+    addCronLog('GCAL_ERR', `Google Calendar sync error: ${err.message}`);
+    return null;
+  }
+}
+
+async function deleteGoogleCalendarEvent(eventId) {
+  if (!eventId) return;
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    if (!cfg.enabled || !cfg.refresh_token) return;
+    const token = await getValidGoogleAccessToken(cfg);
+    if (!token) return;
+    const calId = encodeURIComponent(cfg.calendar_id || 'primary');
+    await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(eventId)}?sendUpdates=all`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+  } catch { /* ignore */ }
+}
+
+async function queryGoogleFreeBusy(dateStr, emails = []) {
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    if (!cfg.enabled || !cfg.refresh_token) return {};
+    const token = await getValidGoogleAccessToken(cfg);
+    if (!token) return {};
+    const items = [...new Set([cfg.calendar_id || 'primary', ...(emails || []).filter(e => e && e.includes('@'))])].map(id => ({ id }));
+    const resp = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        timeMin: `${dateStr}T00:00:00+04:00`,
+        timeMax: `${dateStr}T23:59:59+04:00`,
+        timeZone: APP_TIMEZONE,
+        items
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.calendars) return {};
+    const out = {};
+    for (const [calKey, info] of Object.entries(data.calendars)) {
+      if (Array.isArray(info.busy) && info.busy.length > 0) {
+        out[calKey.toLowerCase()] = info.busy.map(b => ({
+          start_time: getLocalTimeStr(new Date(b.start)).substring(0, 5),
+          end_time: getLocalTimeStr(new Date(b.end)).substring(0, 5)
+        }));
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function buildIcsEventString({ uid, title, date, startTime, endTime, description = '', organizerEmail = 'noreply@docman.ae', attendees = [] }) {
+  const dClean = String(date || '').replace(/-/g, '');
+  const stClean = String(startTime || '10:00').replace(/:/g, '').substring(0, 4) + '00';
+  const enClean = String(endTime || '11:00').replace(/:/g, '').substring(0, 4) + '00';
+  const dtStamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+  const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+  const attLines = (attendees || [])
+    .filter(e => e && String(e).includes('@'))
+    .map(e => `ATTENDEE;CN=${esc(e)};RSVP=TRUE:mailto:${String(e).trim()}`);
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Task Manager//UAE Schedule Engine//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    `UID:${uid}@taskmanager.docman.ae`,
+    `DTSTAMP:${dtStamp}`,
+    `DTSTART;TZID=${APP_TIMEZONE}:${dClean}T${stClean}`,
+    `DTEND;TZID=${APP_TIMEZONE}:${dClean}T${enClean}`,
+    `SUMMARY:${esc(title)}`,
+    `DESCRIPTION:${esc(description)}`,
+    `ORGANIZER:mailto:${organizerEmail}`,
+    ...attLines,
+    'STATUS:CONFIRMED',
+    'END:VEVENT',
+    'END:VCALENDAR'
+  ].join('\r\n');
+}
+
+function makeUserFeedToken(userId, secret) {
+  return crypto.createHmac('sha256', secret || JWT_SECRET).update(`cal_feed_${userId}`).digest('hex').slice(0, 24);
+}
+
 async function getHeldWorkspaceIds() {
   const list = await getPendingWorkspaceDeletions();
   return list.map(x => Number(x.workspace_id)).filter(Boolean);
@@ -475,6 +693,7 @@ async function notifyUsersAndSendEmail({
   message,
   emailSubject,
   emailHtml,
+  icsAttachment = null,
   user_ids = [],
   send_email = true
 }) {
@@ -531,7 +750,7 @@ async function notifyUsersAndSendEmail({
         if (mailSetup) {
           for (const rec of recipients) {
             if (!rec.email) continue;
-            await mailSetup.transporter.sendMail({
+            const mailPayload = {
               from: `"${mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
               to: rec.email,
               subject: emailSubject || title,
@@ -548,7 +767,15 @@ async function notifyUsersAndSendEmail({
                   </div>
                 </div>
               `
-            });
+            };
+            if (icsAttachment) {
+              mailPayload.attachments = [{
+                filename: 'invite.ics',
+                content: icsAttachment,
+                contentType: 'text/calendar; charset=utf-8; method=REQUEST'
+              }];
+            }
+            await mailSetup.transporter.sendMail(mailPayload);
             emailedCount++;
             cronState.emailsDispatched++;
           }
@@ -3891,7 +4118,45 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
     await conn.commit();
     await saveMeetingGovernanceStore(govStore);
 
-    // Send In-App & Email Invitations to Team Members & External Guests
+    // Sync newly created meeting to Google Calendar (non-blocking if configured) & build .ics invite attachment
+    const [attEmailRows] = finalUserIds.length
+      ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [finalUserIds])
+      : [[]];
+    const allAttendeeEmails = [
+      ...attEmailRows.map(r => r.email),
+      ...normalizedGuests.map(g => g.email).filter(Boolean)
+    ];
+    const icsInvite = buildIcsEventString({
+      uid: `meeting-${meetingId}`,
+      title: title.trim(),
+      date: meeting_date,
+      startTime: start_time,
+      endTime: end_time,
+      description: agenda_notes || `Scheduled by ${actorName} via Task Manager`,
+      organizerEmail: req.user.email || 'noreply@docman.ae',
+      attendees: allAttendeeEmails
+    });
+
+    syncMeetingToGoogleCalendar({
+      meetingId,
+      title: title.trim(),
+      date: meeting_date,
+      startTime: start_time,
+      endTime: end_time,
+      description: agenda_notes || `Scheduled by ${actorName} via Task Manager`,
+      attendeeEmails: allAttendeeEmails
+    }).then(async (gRes) => {
+      if (gRes && gRes.eventId) {
+        const latestGov = await getMeetingGovernanceStore();
+        if (latestGov.records[meetingId]) {
+          latestGov.records[meetingId].google_event_id = gRes.eventId;
+          latestGov.records[meetingId].google_html_link = gRes.htmlLink;
+          await saveMeetingGovernanceStore(latestGov);
+        }
+      }
+    }).catch(() => {});
+
+    // Send In-App & Email Invitations (with .ics calendar attachment) to Team Members & External Guests
     const recBadge = is_recurring ? ` (Auto-Recurring ${String(recurring_frequency).toUpperCase()})` : '';
     if (finalUserIds.length > 0) {
       notifyUsersAndSendEmail({
@@ -3913,8 +4178,9 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
             ${normalizedGuests.length ? `<p style="margin: 6px 0 0 0;"><strong>Invited Guests:</strong> ${normalizedGuests.map(g => g.name).join(', ')}</p>` : ''}
             ${agenda_notes ? `<p style="margin: 8px 0 0 0;"><strong>Agenda Notes:</strong> ${agenda_notes}</p>` : ''}
           </div>
-          <p style="font-size: 13px; color: #334155;">An automated reminder will also be sent 1 day before each upcoming session. Attendance and Minutes of Meeting (MoM) are tracked on the Weekly Calendar.</p>
+          <p style="font-size: 13px; color: #334155;">An <strong>invite.ics</strong> calendar file is attached — click it to add directly to Google Calendar, Outlook, Zoho, or Apple Calendar.</p>
         `,
+        icsAttachment: icsInvite,
         user_ids: finalUserIds,
         send_email: Boolean(send_email_notification)
       });
@@ -4202,6 +4468,31 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
     }
 
     await saveMeetingGovernanceStore(govStore);
+
+    // Sync edited meeting to Google Calendar if previously synced or enabled
+    const [editAttRows] = finalUserIds.length
+      ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [finalUserIds])
+      : [[]];
+    const editAttEmails = [...editAttRows.map(r => r.email), ...finalGuests.map(g => g.email).filter(Boolean)];
+    syncMeetingToGoogleCalendar({
+      meetingId,
+      title: finalTitle,
+      date: finalDate,
+      startTime: finalStart,
+      endTime: finalEnd,
+      description: govStore.records[meetingId]?.agenda_notes || '',
+      attendeeEmails: editAttEmails,
+      existingEventId: rec.google_event_id || null
+    }).then(async (gRes) => {
+      if (gRes && gRes.eventId && !rec.google_event_id) {
+        const latestGov = await getMeetingGovernanceStore();
+        if (latestGov.records[meetingId]) {
+          latestGov.records[meetingId].google_event_id = gRes.eventId;
+          latestGov.records[meetingId].google_html_link = gRes.htmlLink;
+          await saveMeetingGovernanceStore(latestGov);
+        }
+      }
+    }).catch(() => {});
 
     // Notification dispatch strictly honors `notify_mode` ('none' | 'new_only' | 'all')
     const actorName = `${req.user.first_name} ${req.user.last_name}`.trim();
@@ -5920,6 +6211,438 @@ app.post('/api/whatsapp-settings/test', authMiddleware, async (req, res) => {
       message: `Test WhatsApp message sent to ${result.chatId}!`,
       messageId: result.messageId
     });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// ==========================================
+// TEAM AVAILABILITY (FREE / BOOKED) & LIVE ICS FEED
+// ==========================================
+app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
+  try {
+    const dateStr = (req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date))
+      ? req.query.date
+      : getLocalDateStr();
+    const workspaceId = (req.query.workspace_id && req.query.workspace_id !== 'all') ? Number(req.query.workspace_id) : null;
+    const heldWsIds = await getHeldWorkspaceIds();
+    const heldCondM = heldWsIds.length ? `AND m.workspace_id NOT IN (${heldWsIds.join(',')})` : '';
+    const heldCondT = heldWsIds.length ? `AND t.workspace_id NOT IN (${heldWsIds.join(',')})` : '';
+
+    const [users] = await pool.query(`
+      SELECT u.id, u.first_name, u.last_name, u.email, u.phone
+      FROM users u
+      WHERE u.status = 1
+      ORDER BY u.first_name ASC
+    `);
+
+    const [meetings] = await pool.query(`
+      SELECT m.id, m.title, m.start_date_time, m.end_date_time, m.workspace_id,
+             GROUP_CONCAT(mu.user_id) AS user_ids
+      FROM meetings m
+      LEFT JOIN meeting_user mu ON mu.meeting_id = m.id
+      WHERE DATE(m.start_date_time) = ?
+        ${workspaceId ? 'AND m.workspace_id = ?' : ''}
+        ${heldCondM}
+      GROUP BY m.id
+      ORDER BY m.start_date_time ASC
+    `, workspaceId ? [dateStr, workspaceId] : [dateStr]);
+
+    const [taskSlots] = await pool.query(`
+      SELECT t.id, t.title, tte.start_time, tte.end_time, t.workspace_id,
+             GROUP_CONCAT(DISTINCT tu.user_id) AS user_ids
+      FROM task_time_entries tte
+      JOIN tasks t ON t.id = tte.task_id
+      LEFT JOIN task_user tu ON tu.task_id = t.id
+      WHERE tte.entry_date = ?
+        AND tte.start_time IS NOT NULL AND tte.end_time IS NOT NULL
+        ${workspaceId ? 'AND t.workspace_id = ?' : ''}
+        ${heldCondT}
+      GROUP BY t.id, tte.id
+      ORDER BY tte.start_time ASC
+    `, workspaceId ? [dateStr, workspaceId] : [dateStr]);
+
+    const gcalCfg = await getGoogleCalendarSettings();
+    const googleConnected = Boolean(gcalCfg.enabled && gcalCfg.refresh_token);
+    const googleBusyByEmail = googleConnected
+      ? await queryGoogleFreeBusy(dateStr, users.map(u => u.email))
+      : {};
+
+    const calCfg = await getHolidayCalendarConfig();
+    const offDayInfo = getOffDayInfo(dateStr, calCfg);
+
+    const schedule = users.map(u => {
+      const uid = Number(u.id);
+      const blocks = [];
+
+      meetings.forEach(m => {
+        const uIds = m.user_ids ? String(m.user_ids).split(',').map(Number) : [];
+        if (uIds.includes(uid)) {
+          blocks.push({
+            type: 'meeting',
+            id: m.id,
+            title: m.title,
+            start_time: String(m.start_date_time).substring(11, 16),
+            end_time: String(m.end_date_time).substring(11, 16)
+          });
+        }
+      });
+
+      taskSlots.forEach(t => {
+        const uIds = t.user_ids ? String(t.user_ids).split(',').map(Number) : [];
+        if (uIds.includes(uid)) {
+          blocks.push({
+            type: 'task',
+            id: t.id,
+            title: t.title,
+            start_time: String(t.start_time).substring(0, 5),
+            end_time: String(t.end_time).substring(0, 5)
+          });
+        }
+      });
+
+      const gBusy = googleBusyByEmail[(u.email || '').toLowerCase()] || [];
+      gBusy.forEach((gb, idx) => {
+        // Avoid duplicating a block that already matches a Task Manager meeting exact slot
+        const dup = blocks.some(b => b.start_time === gb.start_time && b.end_time === gb.end_time);
+        if (!dup) {
+          blocks.push({
+            type: 'google',
+            id: `g_${idx}`,
+            title: 'Booked in Google Calendar',
+            start_time: gb.start_time,
+            end_time: gb.end_time
+          });
+        }
+      });
+
+      blocks.sort((a, b) => a.start_time.localeCompare(b.start_time));
+      return {
+        user_id: uid,
+        name: `${u.first_name} ${u.last_name || ''}`.trim(),
+        email: u.email,
+        blocks
+      };
+    });
+
+    const baseOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const myToken = makeUserFeedToken(req.user.id, gcalCfg.feed_secret);
+    const companyToken = makeUserFeedToken('all', gcalCfg.feed_secret);
+
+    res.json({
+      error: false,
+      date: dateStr,
+      offDayInfo,
+      googleConnected,
+      myFeedUrl: `${baseOrigin}/api/calendar/feed/user-${req.user.id}/${myToken}.ics`,
+      companyFeedUrl: `${baseOrigin}/api/calendar/feed/company/${companyToken}.ics`,
+      schedule
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Public Tokenized Live ICS Calendar Feed (Subscribe in Google Calendar, Outlook, Zoho, or Apple Calendar)
+app.get('/api/calendar/feed/:scope/:token.ics', async (req, res) => {
+  try {
+    const scope = String(req.params.scope || '');
+    const token = String(req.params.token || '');
+    const gcalCfg = await getGoogleCalendarSettings();
+    let userIdFilter = null;
+
+    if (scope === 'company') {
+      const expected = makeUserFeedToken('all', gcalCfg.feed_secret);
+      if (token !== expected) return res.status(403).send('Invalid calendar feed token');
+    } else if (scope.startsWith('user-')) {
+      const uid = Number(scope.replace('user-', ''));
+      const expected = makeUserFeedToken(uid, gcalCfg.feed_secret);
+      if (!uid || token !== expected) return res.status(403).send('Invalid calendar feed token');
+      userIdFilter = uid;
+    } else {
+      return res.status(400).send('Invalid feed scope');
+    }
+
+    const fromDate = addDaysToDateStr(getLocalDateStr(), -14);
+    const [meetings] = await pool.query(`
+      SELECT m.id, m.title, m.start_date_time, m.end_date_time
+      FROM meetings m
+      WHERE DATE(m.start_date_time) >= ?
+        ${userIdFilter ? 'AND m.id IN (SELECT meeting_id FROM meeting_user WHERE user_id = ?)' : ''}
+      ORDER BY m.start_date_time ASC
+      LIMIT 200
+    `, userIdFilter ? [fromDate, userIdFilter] : [fromDate]);
+
+    const [tasks] = await pool.query(`
+      SELECT t.id, t.title, tte.entry_date, tte.start_time, tte.end_time
+      FROM task_time_entries tte
+      JOIN tasks t ON t.id = tte.task_id
+      WHERE tte.entry_date >= ?
+        AND tte.start_time IS NOT NULL AND tte.end_time IS NOT NULL
+        ${userIdFilter ? 'AND t.id IN (SELECT task_id FROM task_user WHERE user_id = ?)' : ''}
+      ORDER BY tte.entry_date ASC, tte.start_time ASC
+      LIMIT 200
+    `, userIdFilter ? [fromDate, userIdFilter] : [fromDate]);
+
+    const dtStamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+    const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Task Manager//UAE Team Schedule//EN',
+      'CALSCALE:GREGORIAN',
+      'X-WR-CALNAME:Task Manager Schedule (UAE)',
+      `X-WR-TIMEZONE:${APP_TIMEZONE}`
+    ];
+
+    meetings.forEach(m => {
+      const d = String(m.start_date_time).substring(0, 10).replace(/-/g, '');
+      const st = String(m.start_date_time).substring(11, 16).replace(/:/g, '') + '00';
+      const en = String(m.end_date_time).substring(11, 16).replace(/:/g, '') + '00';
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:meeting-${m.id}@taskmanager.docman.ae`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART;TZID=${APP_TIMEZONE}:${d}T${st}`,
+        `DTEND;TZID=${APP_TIMEZONE}:${d}T${en}`,
+        `SUMMARY:${esc('📅 ' + m.title)}`,
+        'STATUS:CONFIRMED',
+        'END:VEVENT'
+      );
+    });
+
+    tasks.forEach(t => {
+      const d = String(t.entry_date).substring(0, 10).replace(/-/g, '');
+      const st = String(t.start_time).substring(0, 5).replace(/:/g, '') + '00';
+      const en = String(t.end_time).substring(0, 5).replace(/:/g, '') + '00';
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:task-${t.id}-${d}@taskmanager.docman.ae`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART;TZID=${APP_TIMEZONE}:${d}T${st}`,
+        `DTEND;TZID=${APP_TIMEZONE}:${d}T${en}`,
+        `SUMMARY:${esc('🕒 ' + t.title)}`,
+        'STATUS:CONFIRMED',
+        'END:VEVENT'
+      );
+    });
+
+    lines.push('END:VCALENDAR');
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', 'inline; filename="task-manager-schedule.ics"');
+    res.send(lines.join('\r\n'));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+// ==========================================
+// GOOGLE CALENDAR API ADMIN SETTINGS & OAUTH2
+// ==========================================
+app.get('/api/google-calendar/settings', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Super Admin and Admin can configure Google Calendar.' });
+  }
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    const baseOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    res.json({
+      error: false,
+      googleCalendarSettings: {
+        enabled: cfg.enabled,
+        client_id: cfg.client_id,
+        client_secret: cfg.client_secret ? `••••${cfg.client_secret.slice(-6)}` : '',
+        has_client_secret: Boolean(cfg.client_secret),
+        calendar_id: cfg.calendar_id || 'primary',
+        connected: Boolean(cfg.refresh_token),
+        connected_email: cfg.connected_email || '',
+        sync_meetings: cfg.sync_meetings,
+        sync_tasks: cfg.sync_tasks,
+        redirect_uri: `${baseOrigin}/api/google-calendar/callback`,
+        company_feed_url: `${baseOrigin}/api/calendar/feed/company/${makeUserFeedToken('all', cfg.feed_secret)}.ics`
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.put('/api/google-calendar/settings', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Super Admin and Admin can modify Google Calendar Settings.' });
+  }
+  try {
+    const saved = await saveGoogleCalendarSettings(req.body || {});
+    addCronLog('GCAL', `Saved Google Calendar settings (${saved.enabled ? 'ENABLED' : 'DISABLED'} • Calendar: ${saved.calendar_id})`);
+    res.json({ error: false, message: 'Google Calendar settings saved!' });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.get('/api/google-calendar/auth-url', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Super Admin and Admin can connect Google Calendar.' });
+  }
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    if (!cfg.client_id || !cfg.client_secret) {
+      return res.status(400).json({ error: true, message: 'Please save your Google Client ID and Client Secret first.' });
+    }
+    const baseOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const redirectUri = `${baseOrigin}/api/google-calendar/callback`;
+    const stateToken = jwt.sign({ uid: req.user.id, purpose: 'gcal_oauth' }, JWT_SECRET, { expiresIn: '15m' });
+    const params = new URLSearchParams({
+      client_id: cfg.client_id,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/userinfo.email',
+      access_type: 'offline',
+      prompt: 'consent',
+      state: stateToken
+    });
+    res.json({ error: false, authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.get('/api/google-calendar/callback', async (req, res) => {
+  try {
+    const { code, state: stateToken, error: gErr } = req.query;
+    if (gErr) return res.redirect(`/?gcal_error=${encodeURIComponent(String(gErr))}`);
+    if (!code || !stateToken) return res.redirect('/?gcal_error=missing_code');
+    const decoded = jwt.verify(String(stateToken), JWT_SECRET);
+    if (decoded.purpose !== 'gcal_oauth') return res.redirect('/?gcal_error=invalid_state');
+
+    const cfg = await getGoogleCalendarSettings();
+    const baseOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const redirectUri = `${baseOrigin}/api/google-calendar/callback`;
+
+    const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: cfg.client_id,
+        client_secret: cfg.client_secret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code'
+      })
+    });
+    const tokenData = await tokenResp.json();
+    if (!tokenResp.ok || !tokenData.access_token) {
+      return res.redirect(`/?gcal_error=${encodeURIComponent(tokenData.error_description || 'token_exchange_failed')}`);
+    }
+
+    let connectedEmail = cfg.connected_email || '';
+    try {
+      const uiResp = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` }
+      });
+      const ui = await uiResp.json();
+      if (ui && ui.email) connectedEmail = ui.email;
+    } catch { /* ignore */ }
+
+    await saveGoogleCalendarSettings({
+      enabled: true,
+      access_token: tokenData.access_token,
+      refresh_token: tokenData.refresh_token || cfg.refresh_token,
+      token_expiry: Date.now() + (Number(tokenData.expires_in || 3500) * 1000),
+      connected_email: connectedEmail
+    });
+    addCronLog('GCAL', `Connected Google Calendar (${connectedEmail || 'Authorized'})`);
+    res.redirect('/?gcal_connected=1');
+  } catch (err) {
+    res.redirect(`/?gcal_error=${encodeURIComponent(err.message)}`);
+  }
+});
+
+app.post('/api/google-calendar/disconnect', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) return res.status(403).json({ error: true, message: 'Admin only.' });
+  await saveGoogleCalendarSettings({ enabled: false, access_token: '', refresh_token: '', token_expiry: 0, connected_email: '' });
+  res.json({ error: false, message: 'Google Calendar disconnected.' });
+});
+
+// Share Connected Company Google Calendar with All Active Team Members (Read-Only Reader Role)
+app.post('/api/google-calendar/share-team', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) return res.status(403).json({ error: true, message: 'Admin only.' });
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    const token = await getValidGoogleAccessToken(cfg);
+    if (!token) return res.status(400).json({ error: true, message: 'Please connect Google Calendar first.' });
+
+    const [users] = await pool.query('SELECT first_name, email FROM users WHERE status = 1 AND email IS NOT NULL');
+    const calId = encodeURIComponent(cfg.calendar_id || 'primary');
+    let shared = 0;
+    const errors = [];
+    for (const u of users) {
+      if (!u.email || !u.email.includes('@')) continue;
+      if (cfg.connected_email && u.email.toLowerCase() === cfg.connected_email.toLowerCase()) continue;
+      const resp = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calId}/acl?sendNotifications=true`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'reader', scope: { type: 'user', value: u.email.trim() } })
+      });
+      if (resp.ok) shared++;
+      else {
+        const d = await resp.json().catch(() => ({}));
+        errors.push(`${u.email}: ${d.error?.message || resp.status}`);
+      }
+    }
+    addCronLog('GCAL', `Shared Google Calendar with ${shared} team member(s)`);
+    res.json({
+      error: false,
+      message: `Shared Google Calendar with ${shared} team member(s)!${errors.length ? ` (${errors.length} skipped)` : ''}`,
+      shared,
+      errors
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Sync All Upcoming Meetings to Google Calendar Now
+app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) return res.status(403).json({ error: true, message: 'Admin only.' });
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    const token = await getValidGoogleAccessToken(cfg);
+    if (!token) return res.status(400).json({ error: true, message: 'Please connect Google Calendar first.' });
+
+    const todayStr = getLocalDateStr();
+    const [meetings] = await pool.query(`
+      SELECT m.* FROM meetings m WHERE DATE(m.start_date_time) >= ? ORDER BY m.start_date_time ASC LIMIT 50
+    `, [todayStr]);
+    const govStore = await getMeetingGovernanceStore();
+    let synced = 0;
+    let govChanged = false;
+
+    for (const m of meetings) {
+      const rec = govStore.records[m.id] || { meeting_id: m.id };
+      const [uRows] = await pool.query(
+        'SELECT u.email FROM meeting_user mu JOIN users u ON u.id = mu.user_id WHERE mu.meeting_id = ?',
+        [m.id]
+      );
+      const guestEmails = (rec.guests || []).map(g => g.email).filter(Boolean);
+      const resSync = await syncMeetingToGoogleCalendar({
+        meetingId: m.id,
+        title: m.title,
+        date: String(m.start_date_time).substring(0, 10),
+        startTime: String(m.start_date_time).substring(11, 16),
+        endTime: String(m.end_date_time).substring(11, 16),
+        description: rec.agenda_notes || '',
+        attendeeEmails: [...uRows.map(r => r.email), ...guestEmails],
+        existingEventId: rec.google_event_id || null
+      });
+      if (resSync && resSync.eventId) {
+        govStore.records[m.id] = { ...rec, google_event_id: resSync.eventId, google_html_link: resSync.htmlLink };
+        govChanged = true;
+        synced++;
+      }
+    }
+    if (govChanged) await saveMeetingGovernanceStore(govStore);
+    res.json({ error: false, message: `Synced ${synced} upcoming meeting(s) to Google Calendar!` });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
   }

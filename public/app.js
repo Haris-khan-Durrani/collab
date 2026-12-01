@@ -1631,6 +1631,7 @@ window.setMeetingsTabMode = function(mode) {
   state.meetingsTabMode = mode;
   const views = {
     calendar: ['meetings-subview-calendar', 'btn-meetings-view-calendar'],
+    availability: ['meetings-subview-availability', 'btn-meetings-view-availability'],
     list: ['meetings-subview-list', 'btn-meetings-view-list'],
     report: ['meetings-subview-report', 'btn-meetings-view-report']
   };
@@ -1650,6 +1651,147 @@ window.setMeetingsTabMode = function(mode) {
     loadMonthlyMeetingReport();
   } else if (mode === 'calendar') {
     renderWeeklyMeetingsCalendar();
+  } else if (mode === 'availability') {
+    const dInput = document.getElementById('avail-date-input');
+    if (dInput && !dInput.value) dInput.value = localDateStr(new Date());
+    loadTeamAvailability();
+  }
+};
+
+// ============================================================================
+// TEAM AVAILABILITY & BOOKING MATRIX (FREE / BOOKED + ICS FEEDS)
+// ============================================================================
+let lastAvailabilityData = null;
+
+window.shiftAvailabilityDate = function(deltaDays) {
+  const input = document.getElementById('avail-date-input');
+  if (!input) return;
+  if (deltaDays === 0 || !input.value) {
+    input.value = localDateStr(new Date());
+  } else {
+    const dt = new Date(input.value + 'T12:00:00Z');
+    dt.setUTCDate(dt.getUTCDate() + deltaDays);
+    input.value = dt.toISOString().substring(0, 10);
+  }
+  loadTeamAvailability();
+};
+
+window.loadTeamAvailability = async function() {
+  const input = document.getElementById('avail-date-input');
+  const tbody = document.getElementById('avail-matrix-tbody');
+  if (!tbody) return;
+  const dateStr = (input && input.value) ? input.value : localDateStr(new Date());
+  if (input && !input.value) input.value = dateStr;
+
+  tbody.innerHTML = `<tr><td colspan="11" class="py-8 text-center text-slate-400">Loading team availability for ${dateStr}...</td></tr>`;
+  try {
+    const res = await apiFetch(`/api/schedule/availability?date=${encodeURIComponent(dateStr)}&workspace_id=${encodeURIComponent(state.selectedWorkspace)}`);
+    lastAvailabilityData = res;
+
+    const gBadge = document.getElementById('avail-gcal-badge');
+    if (gBadge) {
+      gBadge.textContent = res.googleConnected ? '📅 Google Calendar Live Sync ON' : '📅 Task Manager + .ics Feeds';
+      gBadge.className = res.googleConnected
+        ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200'
+        : 'px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200';
+    }
+
+    const offBanner = document.getElementById('avail-offday-banner');
+    if (offBanner) {
+      if (res.offDayInfo && res.offDayInfo.isOff) {
+        offBanner.textContent = `🏖 ${dateStr} is marked as ${res.offDayInfo.label} (Non-Working Day).`;
+        offBanner.classList.remove('hidden');
+      } else {
+        offBanner.classList.add('hidden');
+      }
+    }
+
+    const hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18]; // 9 AM – 7 PM
+    const rows = res.schedule || [];
+    if (rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="11" class="py-8 text-center text-slate-400">No active team members found.</td></tr>`;
+      return;
+    }
+
+    const toMins = (hhmm) => {
+      const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    };
+
+    tbody.innerHTML = rows.map(member => {
+      const cells = hours.map(hr => {
+        const slotStart = hr * 60;
+        const slotEnd = (hr + 1) * 60;
+        const overlapping = (member.blocks || []).filter(b => toMins(b.start_time) < slotEnd && toMins(b.end_time) > slotStart);
+        if (overlapping.length === 0) {
+          return `
+            <td class="p-1.5 text-center border-l border-slate-100 dark:border-slate-700/60">
+              <button type="button" onclick="bookAvailableSlot(${member.user_id}, '${dateStr}', ${hr})"
+                title="Free ${hr}:00–${hr + 1}:00 • Click to book a meeting with ${escapeHtml(member.name)}"
+                class="w-full py-2 rounded-lg bg-emerald-50/70 hover:bg-emerald-100 dark:bg-emerald-950/20 dark:hover:bg-emerald-900/40 border border-emerald-200/80 dark:border-emerald-800/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold transition">
+                Free
+              </button>
+            </td>
+          `;
+        }
+        const b = overlapping[0];
+        const cls = b.type === 'meeting'
+          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+          : (b.type === 'google'
+            ? 'bg-purple-600 text-white'
+            : 'bg-blue-600 text-white hover:bg-blue-700');
+        const clickAttr = b.type === 'meeting'
+          ? `onclick="openMeetingMomModal(${b.id})"`
+          : (b.type === 'task' ? `onclick="openDiscussionModal('task', ${b.id})"` : '');
+        return `
+          <td class="p-1.5 border-l border-slate-100 dark:border-slate-700/60">
+            <button type="button" ${clickAttr}
+              title="${escapeHtml(b.title)} (${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)})"
+              class="w-full px-1.5 py-1.5 rounded-lg text-left text-[10px] font-bold leading-tight truncate ${cls}">
+              <div class="truncate">${escapeHtml(b.title)}</div>
+              <div class="text-[9px] opacity-85 font-mono">${formatTime12h(b.start_time)}</div>
+            </button>
+          </td>
+        `;
+      }).join('');
+
+      const bookedCount = (member.blocks || []).length;
+      return `
+        <tr class="hover:bg-slate-50/50 dark:hover:bg-slate-700/20">
+          <td class="py-2.5 px-4 sticky left-0 bg-white dark:bg-slate-800 z-10 border-r border-slate-200 dark:border-slate-700">
+            <div class="font-bold text-slate-900 dark:text-white">${escapeHtml(member.name)}</div>
+            <div class="text-[10px] text-slate-400">${bookedCount > 0 ? `${bookedCount} booked slot(s)` : 'Fully available'}</div>
+          </td>
+          ${cells}
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="11" class="py-6 text-center text-red-500">${escapeHtml(err.message)}</td></tr>`;
+  }
+};
+
+window.bookAvailableSlot = function(userId, dateStr, startHour) {
+  openMeetingModal('individual');
+  document.getElementById('mt-date').value = dateStr;
+  document.getElementById('mt-start-time').value = `${String(startHour).padStart(2, '0')}:00`;
+  document.getElementById('mt-end-time').value = `${String(startHour + 1).padStart(2, '0')}:00`;
+  const preIds = [...new Set([Number(state.user?.id), Number(userId)].filter(Boolean))];
+  renderAvatarChipCheckboxes('mt-users-checkboxes', 'mt_user_ids', preIds);
+  updateMeetingNextSlotPreview();
+};
+
+window.copyCalendarFeedUrl = async function(which) {
+  if (!lastAvailabilityData) {
+    showToast('Open Team Availability first to load your feed URL.', 'error');
+    return;
+  }
+  const url = which === 'company' ? lastAvailabilityData.companyFeedUrl : lastAvailabilityData.myFeedUrl;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast(`Copied ${which === 'company' ? 'Full Team' : 'Personal'} Calendar Feed URL! Paste in Google Calendar → Other Calendars → From URL.`);
+  } catch {
+    prompt('Copy this live .ics Calendar Feed URL:', url);
   }
 };
 
@@ -4807,9 +4949,10 @@ window.closeDiscussionModal = function() {
 window.loadEmailSettings = async function() {
   if (!state.user?.isStrictAdmin) return;
   try {
-    const [res, waRes] = await Promise.all([
+    const [res, waRes, gcalRes] = await Promise.all([
       apiFetch('/api/email-settings'),
-      apiFetch('/api/whatsapp-settings').catch(() => null)
+      apiFetch('/api/whatsapp-settings').catch(() => null),
+      apiFetch('/api/google-calendar/settings').catch(() => null)
     ]);
     const es = res.emailSettings || {};
     document.getElementById('es-smtp-host').value = es.smtp_host || '';
@@ -4841,6 +4984,86 @@ window.loadEmailSettings = async function() {
           : 'px-2.5 py-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold';
       }
     }
+
+    if (gcalRes && gcalRes.googleCalendarSettings) {
+      const gc = gcalRes.googleCalendarSettings;
+      const redEl = document.getElementById('gcal-redirect-uri');
+      if (redEl) redEl.value = gc.redirect_uri || '';
+      const cidEl = document.getElementById('gcal-client-id');
+      if (cidEl) cidEl.value = gc.client_id || '';
+      const csecEl = document.getElementById('gcal-client-secret');
+      if (csecEl) csecEl.value = gc.client_secret || '';
+      const calIdEl = document.getElementById('gcal-calendar-id');
+      if (calIdEl) calIdEl.value = gc.calendar_id || 'primary';
+      const enEl = document.getElementById('gcal-enabled');
+      if (enEl) enEl.checked = Boolean(gc.enabled);
+      const smEl = document.getElementById('gcal-sync-meetings');
+      if (smEl) smEl.checked = gc.sync_meetings !== false;
+
+      const gPill = document.getElementById('gcal-status-pill');
+      if (gPill) {
+        gPill.textContent = gc.connected ? `Connected (${gc.connected_email || 'Google'})` : 'Not Connected';
+        gPill.className = gc.connected
+          ? 'px-2.5 py-1 rounded bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold'
+          : 'px-2.5 py-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold';
+      }
+      document.getElementById('gcal-share-btn')?.classList.toggle('hidden', !gc.connected);
+      document.getElementById('gcal-sync-btn')?.classList.toggle('hidden', !gc.connected);
+      document.getElementById('gcal-disconnect-btn')?.classList.toggle('hidden', !gc.connected);
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.copyTextById = async function(elId) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  try {
+    await navigator.clipboard.writeText(el.value);
+    showToast('Copied to clipboard!');
+  } catch {
+    el.select();
+    document.execCommand('copy');
+    showToast('Copied to clipboard!');
+  }
+};
+
+window.connectGoogleCalendar = async function() {
+  try {
+    const res = await apiFetch('/api/google-calendar/auth-url');
+    if (res.authUrl) window.location.href = res.authUrl;
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.shareGoogleCalendarWithTeam = async function() {
+  try {
+    showToast('Sharing Google Calendar with all active team members...');
+    const res = await apiFetch('/api/google-calendar/share-team', { method: 'POST', body: JSON.stringify({}) });
+    showToast(res.message);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.syncUpcomingToGoogleCalendar = async function() {
+  try {
+    showToast('Syncing upcoming meetings to Google Calendar...');
+    const res = await apiFetch('/api/google-calendar/sync-upcoming', { method: 'POST', body: JSON.stringify({}) });
+    showToast(res.message);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.disconnectGoogleCalendar = async function() {
+  if (!confirm('Disconnect Google Calendar sync?')) return;
+  try {
+    const res = await apiFetch('/api/google-calendar/disconnect', { method: 'POST', body: JSON.stringify({}) });
+    showToast(res.message);
+    await loadEmailSettings();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -5533,6 +5756,28 @@ function bindEvents() {
     };
     try {
       const res = await apiFetch('/api/whatsapp-settings', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      showToast(res.message);
+      await loadEmailSettings();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Google Calendar API Settings Form
+  document.getElementById('gcal-settings-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      enabled: document.getElementById('gcal-enabled').checked,
+      sync_meetings: document.getElementById('gcal-sync-meetings').checked,
+      client_id: document.getElementById('gcal-client-id').value.trim(),
+      client_secret: document.getElementById('gcal-client-secret').value.trim(),
+      calendar_id: document.getElementById('gcal-calendar-id').value.trim() || 'primary'
+    };
+    try {
+      const res = await apiFetch('/api/google-calendar/settings', {
         method: 'PUT',
         body: JSON.stringify(payload)
       });
