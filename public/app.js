@@ -4326,6 +4326,47 @@ window.selectModalPill = function(containerId, hiddenInputId, val, kind) {
 function renderAvatarChipCheckboxes(containerId, inputName, selectedIds = []) {
   const container = document.getElementById(containerId);
   if (!container) return;
+
+  // Sleek compact searchable list style for Meeting Attendees Picker
+  if (containerId === 'mt-users-checkboxes') {
+    const searchVal = (document.getElementById('mt-attendee-search')?.value || '').trim().toLowerCase();
+    container.innerHTML = state.meta.users.map(u => {
+      const isChecked = selectedIds.includes(Number(u.id));
+      const fullName = `${u.first_name || ''} ${u.last_name || ''}`.trim();
+      const initials = ((u.first_name?.[0] || '') + (u.last_name?.[0] || '')).toUpperCase();
+      const matchesSearch = !searchVal || fullName.toLowerCase().includes(searchVal) || String(u.email || '').toLowerCase().includes(searchVal);
+      return `
+        <label data-mt-user-name="${escapeHtml(fullName.toLowerCase())}"
+          onclick="setTimeout(() => refreshAvatarChipStyles('${containerId}', '${inputName}'), 10)"
+          class="${matchesSearch ? '' : 'hidden '}cursor-pointer flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-xs transition select-none ${
+            isChecked
+              ? 'bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 border-emerald-400 dark:border-emerald-700 shadow-2xs'
+              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
+          }">
+          <input type="checkbox" name="${inputName}" value="${u.id}" ${isChecked ? 'checked' : ''} class="hidden" />
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-6 h-6 rounded-full shrink-0 ${isChecked ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'} flex items-center justify-center text-[10px] font-bold">
+              ${initials}
+            </span>
+            <div class="min-w-0">
+              <div class="font-semibold truncate leading-tight">${escapeHtml(fullName)}</div>
+              ${u.email ? `<div class="text-[10px] text-slate-400 truncate">${escapeHtml(u.email)}</div>` : ''}
+            </div>
+          </div>
+          <span class="w-5 h-5 rounded-full shrink-0 flex items-center justify-center text-[10px] font-bold ${
+            isChecked ? 'bg-emerald-600 text-white' : 'border border-slate-300 dark:border-slate-600 text-transparent'
+          }">✓</span>
+        </label>
+      `;
+    }).join('');
+
+    const badge = document.getElementById('mt-selected-count-badge');
+    if (badge) {
+      badge.textContent = `${selectedIds.length} / ${state.meta.users.length} selected`;
+    }
+    return;
+  }
+
   container.innerHTML = state.meta.users.map(u => {
     const isChecked = selectedIds.includes(Number(u.id));
     const initials = ((u.first_name?.[0] || '') + (u.last_name?.[0] || '')).toUpperCase();
@@ -4346,6 +4387,15 @@ function renderAvatarChipCheckboxes(containerId, inputName, selectedIds = []) {
     `;
   }).join('');
 }
+
+window.filterMeetingAttendees = function(query) {
+  const q = String(query || '').trim().toLowerCase();
+  document.querySelectorAll('#mt-users-checkboxes label[data-mt-user-name]').forEach(el => {
+    const name = el.getAttribute('data-mt-user-name') || '';
+    const text = (el.textContent || '').toLowerCase();
+    el.classList.toggle('hidden', Boolean(q) && !name.includes(q) && !text.includes(q));
+  });
+};
 
 window.refreshAvatarChipStyles = function(containerId, inputName) {
   const checkedIds = Array.from(document.querySelectorAll(`input[name="${inputName}"]:checked`)).map(cb => Number(cb.value));

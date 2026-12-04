@@ -2371,200 +2371,219 @@
   </div>
 
   <!-- =========================================================
-       MODAL 3: SCHEDULE MEETING / EXECUTIVE AGENDA (Team or 1-on-1 + Auto-Recurring Cron)
+       MODAL 3: SCHEDULE MEETING / EXECUTIVE AGENDA (Modern 2-Column Executive Layout)
   ========================================================== -->
-  <div id="meeting-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="w-full max-w-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-      <div class="px-6 py-4 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/80">
-        <div class="flex items-center gap-2.5">
-          <div class="w-8 h-8 rounded-lg bg-emerald-600/10 text-emerald-600 flex items-center justify-center">
-            <i data-lucide="calendar-plus" class="w-4 h-4"></i>
+  <div id="meeting-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+    <div class="w-full max-w-4xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <!-- Sticky Top Header -->
+      <div class="px-5 sm:px-6 py-4 border-b border-slate-200/80 dark:border-slate-700 flex items-center justify-between bg-gradient-to-r from-emerald-50/80 via-white to-white dark:from-slate-800 dark:via-slate-800 dark:to-slate-800 shrink-0">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shadow-emerald-600/25">
+            <i data-lucide="calendar-plus" class="w-5 h-5"></i>
           </div>
           <div>
-            <h3 id="mt-modal-title" class="text-sm font-bold text-slate-900 dark:text-white leading-tight">Schedule Meeting / Executive Agenda</h3>
-            <p class="text-[11px] text-slate-500">Schedule or edit a Team / 1-on-1 session, add attendees, and control notifications</p>
+            <h3 id="mt-modal-title" class="text-base font-bold text-slate-900 dark:text-white leading-tight">Schedule Meeting / Executive Agenda</h3>
+            <p class="text-[11px] text-slate-500 mt-0.5">Set time slot, pick attendees, and auto-sync with Email, WhatsApp &amp; Google Calendar</p>
           </div>
         </div>
-        <button onclick="closeMeetingModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">
-          <i data-lucide="x" class="w-4 h-4"></i>
+        <button type="button" onclick="closeMeetingModal()" class="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition">
+          <i data-lucide="x" class="w-5 h-5"></i>
         </button>
       </div>
 
-      <form id="meeting-form" class="p-6 overflow-y-auto space-y-5 custom-scrollbar text-xs">
+      <form id="meeting-form" class="flex-1 flex flex-col min-h-0 text-xs">
         <input type="hidden" id="mt-edit-id" />
         <input type="hidden" id="mt-scope" value="team" />
         <input type="hidden" id="mt-recurring-freq" value="none" />
 
-        <!-- 1. Meeting / Agenda Title -->
-        <div>
-          <label class="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1.5">Meeting / Agenda Title *</label>
-          <input type="text" id="mt-title" required placeholder="e.g. Daily Standup, Weekly CRM Review, or 1-on-1 Performance Check"
-            class="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-sm font-medium text-slate-900 dark:text-white focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 transition" />
-        </div>
-
-        <!-- 2. Meeting Scope (Full Team vs Individual 1-on-1) & Auto-Recurring Schedule Pills -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Meeting Type / Scope</label>
-            <div class="grid grid-cols-2 gap-2">
-              <button type="button" id="pill-mt-scope-team" onclick="setMeetingScope('team')"
-                class="px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-600 text-white border-emerald-600 shadow-xs transition">
-                <span>👥 Team Meeting</span>
-              </button>
-              <button type="button" id="pill-mt-scope-individual" onclick="setMeetingScope('individual')"
-                class="px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400 transition">
-                <span>👤 Individual 1-on-1</span>
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">🔁 Auto-Recur & Auto-Email Team</label>
-            <div class="flex flex-wrap gap-1.5" id="mt-recurring-pills">
-              <button type="button" data-freq="none" onclick="setMeetingRecurrence('none')"
-                class="mt-rec-pill px-2.5 py-2 rounded-lg border text-[11px] font-bold bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600">
-                One-Time
-              </button>
-              <button type="button" data-freq="daily" onclick="setMeetingRecurrence('daily')"
-                class="mt-rec-pill px-2.5 py-2 rounded-lg border text-[11px] font-semibold bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700">
-                🔁 Daily
-              </button>
-              <button type="button" data-freq="weekly" onclick="setMeetingRecurrence('weekly')"
-                class="mt-rec-pill px-2.5 py-2 rounded-lg border text-[11px] font-semibold bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700">
-                🔁 Weekly
-              </button>
-              <button type="button" data-freq="monthly" onclick="setMeetingRecurrence('monthly')"
-                class="mt-rec-pill px-2.5 py-2 rounded-lg border text-[11px] font-semibold bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700">
-                🔁 Monthly
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- 3. Select Attendees (1-Tap Avatar Chips) -->
-        <div>
-          <div class="flex items-center justify-between mb-1.5">
-            <label id="mt-attendees-label" class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Invite Team Members (Tap to Select / Deselect)</label>
-            <div class="flex items-center gap-2">
-              <button type="button" onclick="selectAllMeetingUsers(true)" class="text-[11px] text-emerald-600 hover:underline font-semibold">Select All</button>
-              <span class="text-slate-300">•</span>
-              <button type="button" onclick="selectAllMeetingUsers(false)" class="text-[11px] text-slate-500 hover:underline">Clear</button>
-            </div>
-          </div>
-          <div id="mt-users-checkboxes" class="flex flex-wrap gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700"></div>
-        </div>
-
-        <!-- 3B. Invite External Guests / Clients (Receive 1-Day Prior Auto-Reminder & Tracked on Guest Attendance) -->
-        <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+        <!-- Scrollable 2-Column Body -->
+        <div class="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 custom-scrollbar">
+          <!-- Row 1: Hero Title + Inline Scope & Recurrence Controls -->
+          <div class="space-y-3.5">
             <div>
-              <label class="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                🎟️ Invite External Guests / Clients (Optional)
-              </label>
-              <p class="text-[10px] text-slate-500">Guests receive automatic email invites, 1-day-before email reminders, and appear in the Guest Attendance roll-call</p>
+              <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Meeting / Agenda Title *</label>
+              <input type="text" id="mt-title" required placeholder="e.g. Daily Standup, Weekly CRM Review, or 1-on-1 Performance Check"
+                class="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-sm font-semibold text-slate-900 dark:text-white placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 transition" />
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <!-- Scope Segmented Control -->
+              <div class="md:col-span-5">
+                <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Meeting Scope</label>
+                <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <button type="button" id="pill-mt-scope-team" onclick="setMeetingScope('team')"
+                    class="px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-600 text-white border-emerald-600 shadow-xs transition">
+                    <span>👥 Team Meeting</span>
+                  </button>
+                  <button type="button" id="pill-mt-scope-individual" onclick="setMeetingScope('individual')"
+                    class="px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 bg-transparent text-slate-600 dark:text-slate-300 border-transparent hover:bg-white dark:hover:bg-slate-800 transition">
+                    <span>👤 1-on-1</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Recurrence Single-Row Segmented Bar -->
+              <div class="md:col-span-7">
+                <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">🔁 Repeat Schedule (Auto-Skips Holidays &amp; Sundays)</label>
+                <div class="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700" id="mt-recurring-pills">
+                  <button type="button" data-freq="none" onclick="setMeetingRecurrence('none')"
+                    class="mt-rec-pill px-2 py-1.5 rounded-lg border text-[11px] font-bold bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600 whitespace-nowrap">
+                    One-Time
+                  </button>
+                  <button type="button" data-freq="daily" onclick="setMeetingRecurrence('daily')"
+                    class="mt-rec-pill px-2 py-1.5 rounded-lg border text-[11px] font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                    Daily
+                  </button>
+                  <button type="button" data-freq="weekly" onclick="setMeetingRecurrence('weekly')"
+                    class="mt-rec-pill px-2 py-1.5 rounded-lg border text-[11px] font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                    Weekly
+                  </button>
+                  <button type="button" data-freq="monthly" onclick="setMeetingRecurrence('monthly')"
+                    class="mt-rec-pill px-2 py-1.5 rounded-lg border text-[11px] font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                    Monthly
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <!-- Existing Clients Checkboxes (if any) -->
-          <div id="mt-clients-checkboxes" class="flex flex-wrap gap-1.5"></div>
+          <!-- Row 2: Balanced 2-Column Workspace -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <!-- LEFT COLUMN (7 cols): Date/Time Slot, Agenda, Optional Guests & Edit Controls -->
+            <div class="lg:col-span-7 space-y-4">
+              <!-- Date & Time Slot Card -->
+              <div class="p-4 rounded-xl bg-emerald-50/45 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-slate-700 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">🕒 Date, Time Slot &amp; Workspace</span>
+                  <div class="flex flex-wrap items-center gap-1">
+                    <button type="button" onclick="setMeetingTimePreset('09:30', '10:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">9:30–10 AM</button>
+                    <button type="button" onclick="setMeetingTimePreset('10:00', '11:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">10–11 AM</button>
+                    <button type="button" onclick="setMeetingTimePreset('14:00', '15:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">2–3 PM</button>
+                    <button type="button" onclick="setMeetingTimePreset('16:00', '17:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">4–5 PM</button>
+                  </div>
+                </div>
 
-          <!-- Quick Add Custom Guest Name + Email -->
-          <div class="flex flex-wrap items-center gap-2">
-            <input type="text" id="mt-guest-name-input" placeholder="Guest Name (e.g. Mr. Ahmed / Partner)"
-              class="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600" />
-            <input type="email" id="mt-guest-email-input" placeholder="Guest Email (for auto-reminder)..."
-              class="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600" />
-            <button type="button" onclick="addDraftMeetingGuest()"
-              class="px-3 py-1.5 rounded-lg bg-slate-800 dark:bg-emerald-600 text-white font-semibold hover:opacity-90">
-              + Add Guest
-            </button>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-[10px] font-semibold text-slate-500 mb-1">Date *</label>
+                    <input type="date" id="mt-date" required onchange="updateMeetingNextSlotPreview()" class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-semibold text-xs" />
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-semibold text-slate-500 mb-1">Workspace</label>
+                    <select id="mt-workspace" required class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-semibold text-xs"></select>
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1">Start Time *</label>
+                    <input type="time" id="mt-start-time" value="10:00" required onchange="updateMeetingNextSlotPreview()" class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-slate-600 font-bold text-xs" />
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1">End Time *</label>
+                    <input type="time" id="mt-end-time" value="11:00" required onchange="updateMeetingNextSlotPreview()" class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-slate-600 font-bold text-xs" />
+                  </div>
+                </div>
+
+                <div id="meeting-holiday-warning" class="hidden p-2.5 rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-300 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-[11px] font-semibold"></div>
+
+                <!-- Live Next Upcoming Recurring Slots Preview -->
+                <div id="mt-next-slot-preview-box" class="hidden p-2.5 rounded-lg bg-white/95 dark:bg-slate-800 border border-emerald-300 dark:border-slate-600 text-[11px] space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]">NEXT SLOTS</span>
+                    <span id="mt-next-slot-preview-text" class="font-semibold text-slate-700 dark:text-slate-200"></span>
+                  </div>
+                  <div class="text-[10px] text-slate-400">Shown in grey on Weekly Calendar • 1-day &amp; 1-hour reminders (9 AM – 7 PM UAE)</div>
+                </div>
+              </div>
+
+              <!-- Agenda Points -->
+              <div>
+                <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">📝 Initial Agenda / Topics (Optional)</label>
+                <textarea id="mt-agenda-notes" rows="2" placeholder="e.g. 1. Review yesterday's deliverables  2. Blockers from IT team  3. Client timeline..."
+                  class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 transition"></textarea>
+              </div>
+
+              <!-- External Guests / Clients (Compact Clean Card) -->
+              <details id="mt-guests-details" class="group rounded-xl bg-slate-50/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 overflow-hidden">
+                <summary class="px-3.5 py-2.5 cursor-pointer flex items-center justify-between list-none select-none hover:bg-slate-100/70 dark:hover:bg-slate-800/60 transition">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                    🎟️ External Guests / Clients (Optional)
+                  </span>
+                  <span class="text-[11px] text-emerald-600 font-semibold group-open:hidden">+ Add Guests</span>
+                  <span class="text-[11px] text-slate-400 font-semibold hidden group-open:inline">Hide</span>
+                </summary>
+                <div class="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-slate-200/70 dark:border-slate-700">
+                  <p class="text-[10px] text-slate-500">Guests receive automatic email invites, .ics calendar files, and appear in Guest Attendance.</p>
+                  <div id="mt-clients-checkboxes" class="flex flex-wrap gap-1.5"></div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input type="text" id="mt-guest-name-input" placeholder="Guest Name (e.g. Mr. Ahmed)"
+                      class="flex-1 min-w-[130px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600" />
+                    <input type="email" id="mt-guest-email-input" placeholder="Guest Email..."
+                      class="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600" />
+                    <button type="button" onclick="addDraftMeetingGuest()"
+                      class="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-600 text-white font-semibold hover:opacity-90">
+                      + Add
+                    </button>
+                  </div>
+                  <div id="mt-draft-guests-pills" class="flex flex-wrap gap-1.5"></div>
+                </div>
+              </details>
+
+              <!-- Edit-Mode Notification Control (Silent Save vs Notify New vs Notify All) -->
+              <div id="mt-edit-notify-box" class="hidden p-3.5 rounded-xl bg-amber-50/50 dark:bg-slate-900 border border-amber-200 dark:border-slate-700 space-y-2.5">
+                <div class="font-bold text-slate-800 dark:text-slate-200">🔔 Notification Preference for This Edit</div>
+                <div class="flex flex-wrap gap-1.5">
+                  <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 cursor-pointer font-semibold">
+                    <input type="radio" name="mt_edit_notify_mode" value="none" checked class="text-emerald-600" />
+                    <span>🔕 Save silently</span>
+                  </label>
+                  <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 cursor-pointer font-semibold">
+                    <input type="radio" name="mt_edit_notify_mode" value="new_only" class="text-emerald-600" />
+                    <span>✨ Newly added only</span>
+                  </label>
+                  <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 cursor-pointer font-semibold">
+                    <input type="radio" name="mt_edit_notify_mode" value="all" class="text-emerald-600" />
+                    <span>📣 All attendees</span>
+                  </label>
+                </div>
+                <label id="mt-edit-series-wrap" class="hidden flex items-center gap-2 pt-1 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer">
+                  <input type="checkbox" id="mt-edit-update-series" checked class="rounded text-blue-600" />
+                  <span>🔁 Apply added users &amp; changes to future recurring meetings</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- RIGHT COLUMN (5 cols): Searchable Team Attendees Picker -->
+            <div class="lg:col-span-5 rounded-xl bg-slate-50/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 overflow-hidden flex flex-col">
+              <div class="px-3.5 py-3 border-b border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <label id="mt-attendees-label" class="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 truncate">Team Attendees</label>
+                    <span id="mt-selected-count-badge" class="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold shrink-0">0 selected</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" onclick="selectAllMeetingUsers(true)" class="text-[11px] text-emerald-600 hover:underline font-semibold">All</button>
+                    <span class="text-slate-300">•</span>
+                    <button type="button" onclick="selectAllMeetingUsers(false)" class="text-[11px] text-slate-500 hover:underline font-semibold">Clear</button>
+                  </div>
+                </div>
+                <input type="text" id="mt-attendee-search" oninput="filterMeetingAttendees(this.value)" placeholder="🔍 Search team members..."
+                  class="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              </div>
+
+              <div id="mt-users-checkboxes" class="p-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5 max-h-[320px] overflow-y-auto custom-scrollbar"></div>
+            </div>
           </div>
-
-          <div id="mt-draft-guests-pills" class="flex flex-wrap gap-1.5"></div>
         </div>
 
-        <!-- 4. Date & Time Slot with 1-Click CEO Presets + Next Upcoming Recurring Slot Preview -->
-        <div class="p-3.5 rounded-xl bg-emerald-50/40 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-slate-700 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">🕒 Date & Time Slot</span>
-            <div class="flex flex-wrap items-center gap-1">
-              <button type="button" onclick="setMeetingTimePreset('09:30', '10:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">9:30–10 AM</button>
-              <button type="button" onclick="setMeetingTimePreset('10:00', '11:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">10–11 AM</button>
-              <button type="button" onclick="setMeetingTimePreset('14:00', '15:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">2–3 PM</button>
-              <button type="button" onclick="setMeetingTimePreset('16:00', '17:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">4–5 PM</button>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div>
-              <label class="block text-[10px] font-semibold text-slate-500 mb-1">Date *</label>
-              <input type="date" id="mt-date" required onchange="updateMeetingNextSlotPreview()" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-medium" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1">Start Time *</label>
-              <input type="time" id="mt-start-time" value="10:00" required onchange="updateMeetingNextSlotPreview()" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-slate-600 font-semibold" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1">End Time *</label>
-              <input type="time" id="mt-end-time" value="11:00" required onchange="updateMeetingNextSlotPreview()" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-slate-600 font-semibold" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-semibold text-slate-500 mb-1">Workspace</label>
-              <select id="mt-workspace" required class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-medium"></select>
-            </div>
-          </div>
-          <div id="meeting-holiday-warning" class="hidden p-2.5 rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-300 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-[11px] font-semibold"></div>
-
-          <!-- Live Next Upcoming Recurring Slots Preview -->
-          <div id="mt-next-slot-preview-box" class="hidden p-2.5 rounded-lg bg-white/90 dark:bg-slate-800 border border-emerald-300 dark:border-slate-600 text-[11px] flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]">NEXT UPCOMING SLOTS</span>
-              <span id="mt-next-slot-preview-text" class="font-semibold text-slate-700 dark:text-slate-200"></span>
-            </div>
-            <span class="text-[10px] text-slate-500">Shown in grey on Weekly Calendar • Auto-reminder 1 day before</span>
-          </div>
-        </div>
-
-        <!-- 5. Initial Agenda Points -->
-        <div>
-          <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Initial Agenda / Topics to Discuss (Optional)</label>
-          <textarea id="mt-agenda-notes" rows="2" placeholder="e.g. 1. Review yesterday's deliverables  2. Blockers from IT team  3. Client timeline..."
-            class="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"></textarea>
-        </div>
-
-        <!-- Edit-Mode Notification Control (Silent Save vs Notify New vs Notify All) -->
-        <div id="mt-edit-notify-box" class="hidden p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2.5">
-          <div class="font-bold text-slate-800 dark:text-slate-200">Notification Preference for This Edit</div>
-          <div class="flex flex-wrap gap-2">
-            <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 cursor-pointer font-semibold">
-              <input type="radio" name="mt_edit_notify_mode" value="none" checked class="text-emerald-600" />
-              <span>🔕 Save silently (Don't notify anyone)</span>
-            </label>
-            <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 cursor-pointer font-semibold">
-              <input type="radio" name="mt_edit_notify_mode" value="new_only" class="text-emerald-600" />
-              <span>✨ Notify ONLY newly added users</span>
-            </label>
-            <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 cursor-pointer font-semibold">
-              <input type="radio" name="mt_edit_notify_mode" value="all" class="text-emerald-600" />
-              <span>📣 Notify ALL attendees</span>
-            </label>
-          </div>
-          <label id="mt-edit-series-wrap" class="hidden flex items-center gap-2 pt-1 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer">
-            <input type="checkbox" id="mt-edit-update-series" checked class="rounded text-blue-600" />
-            <span>🔁 Also apply added users &amp; changes to future meetings in this recurring series</span>
-          </label>
-        </div>
-
-        <!-- Footer -->
-        <div class="pt-3 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
-          <label id="mt-create-notify-wrap" class="flex items-center gap-2 cursor-pointer font-semibold text-emerald-600 dark:text-emerald-400">
-            <input type="checkbox" id="mt-send-email" checked class="rounded text-emerald-600" />
-            <span>✉ Auto-Email Invitation & Attendance Requirement</span>
+        <!-- Sticky Bottom Action Bar -->
+        <div class="px-5 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <label id="mt-create-notify-wrap" class="flex items-center gap-2 cursor-pointer font-semibold text-emerald-700 dark:text-emerald-400">
+            <input type="checkbox" id="mt-send-email" checked class="rounded text-emerald-600 w-4 h-4" />
+            <span>✉ Send Email + .ics Calendar Invite &amp; WhatsApp</span>
           </label>
           <div class="flex items-center gap-2 ml-auto">
-            <button type="button" onclick="closeMeetingModal()" class="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-semibold">Cancel</button>
+            <button type="button" onclick="closeMeetingModal()" class="px-4 py-2 rounded-xl bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 text-slate-700 dark:text-slate-200 font-semibold transition">Cancel</button>
             <button type="submit" id="mt-modal-submit" class="px-6 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-md shadow-emerald-600/20 transition">
-              Schedule & Notify
+              Schedule &amp; Notify
             </button>
           </div>
         </div>
