@@ -4327,25 +4327,34 @@ function renderAvatarChipCheckboxes(containerId, inputName, selectedIds = []) {
   const container = document.getElementById(containerId);
   if (!container) return;
 
-  // Sleek compact searchable list style for Meeting Attendees Picker
-  if (containerId === 'mt-users-checkboxes') {
-    const searchVal = (document.getElementById('mt-attendee-search')?.value || '').trim().toLowerCase();
+  // Sleek compact searchable list style for Meeting Attendees & Task Assignees Pickers
+  if (containerId === 'mt-users-checkboxes' || containerId === 'task-users-checkboxes') {
+    const isTask = containerId === 'task-users-checkboxes';
+    const searchInputId = isTask ? 'task-assignee-search' : 'mt-attendee-search';
+    const badgeId = isTask ? 'task-selected-count-badge' : 'mt-selected-count-badge';
+    const searchVal = (document.getElementById(searchInputId)?.value || '').trim().toLowerCase();
+    const activeCls = isTask
+      ? 'bg-blue-50/90 dark:bg-blue-950/40 text-blue-950 dark:text-blue-100 border-blue-400 dark:border-blue-700 shadow-2xs'
+      : 'bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 border-emerald-400 dark:border-emerald-700 shadow-2xs';
+    const avatarActiveCls = isTask ? 'bg-blue-600 text-white' : 'bg-emerald-600 text-white';
+    const hoverBorderCls = isTask ? 'hover:border-blue-300' : 'hover:border-emerald-300';
+
     container.innerHTML = state.meta.users.map(u => {
       const isChecked = selectedIds.includes(Number(u.id));
       const fullName = `${u.first_name || ''} ${u.last_name || ''}`.trim();
       const initials = ((u.first_name?.[0] || '') + (u.last_name?.[0] || '')).toUpperCase();
       const matchesSearch = !searchVal || fullName.toLowerCase().includes(searchVal) || String(u.email || '').toLowerCase().includes(searchVal);
       return `
-        <label data-mt-user-name="${escapeHtml(fullName.toLowerCase())}"
+        <label data-picker-user-name="${escapeHtml(fullName.toLowerCase())}"
           onclick="setTimeout(() => refreshAvatarChipStyles('${containerId}', '${inputName}'), 10)"
           class="${matchesSearch ? '' : 'hidden '}cursor-pointer flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-xs transition select-none ${
             isChecked
-              ? 'bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 border-emerald-400 dark:border-emerald-700 shadow-2xs'
-              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-300'
+              ? activeCls
+              : `bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 ${hoverBorderCls}`
           }">
           <input type="checkbox" name="${inputName}" value="${u.id}" ${isChecked ? 'checked' : ''} class="hidden" />
           <div class="flex items-center gap-2 min-w-0">
-            <span class="w-6 h-6 rounded-full shrink-0 ${isChecked ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'} flex items-center justify-center text-[10px] font-bold">
+            <span class="w-6 h-6 rounded-full shrink-0 ${isChecked ? avatarActiveCls : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'} flex items-center justify-center text-[10px] font-bold">
               ${initials}
             </span>
             <div class="min-w-0">
@@ -4354,13 +4363,13 @@ function renderAvatarChipCheckboxes(containerId, inputName, selectedIds = []) {
             </div>
           </div>
           <span class="w-5 h-5 rounded-full shrink-0 flex items-center justify-center text-[10px] font-bold ${
-            isChecked ? 'bg-emerald-600 text-white' : 'border border-slate-300 dark:border-slate-600 text-transparent'
+            isChecked ? avatarActiveCls : 'border border-slate-300 dark:border-slate-600 text-transparent'
           }">✓</span>
         </label>
       `;
     }).join('');
 
-    const badge = document.getElementById('mt-selected-count-badge');
+    const badge = document.getElementById(badgeId);
     if (badge) {
       badge.textContent = `${selectedIds.length} / ${state.meta.users.length} selected`;
     }
@@ -4390,11 +4399,24 @@ function renderAvatarChipCheckboxes(containerId, inputName, selectedIds = []) {
 
 window.filterMeetingAttendees = function(query) {
   const q = String(query || '').trim().toLowerCase();
-  document.querySelectorAll('#mt-users-checkboxes label[data-mt-user-name]').forEach(el => {
-    const name = el.getAttribute('data-mt-user-name') || '';
+  document.querySelectorAll('#mt-users-checkboxes label[data-picker-user-name]').forEach(el => {
+    const name = el.getAttribute('data-picker-user-name') || '';
     const text = (el.textContent || '').toLowerCase();
     el.classList.toggle('hidden', Boolean(q) && !name.includes(q) && !text.includes(q));
   });
+};
+
+window.filterTaskAssignees = function(query) {
+  const q = String(query || '').trim().toLowerCase();
+  document.querySelectorAll('#task-users-checkboxes label[data-picker-user-name]').forEach(el => {
+    const name = el.getAttribute('data-picker-user-name') || '';
+    const text = (el.textContent || '').toLowerCase();
+    el.classList.toggle('hidden', Boolean(q) && !name.includes(q) && !text.includes(q));
+  });
+};
+
+window.selectAllTaskUsers = function(selectAll = true) {
+  renderAvatarChipCheckboxes('task-users-checkboxes', 'task_user_ids', selectAll ? state.meta.users.map(u => Number(u.id)) : []);
 };
 
 window.refreshAvatarChipStyles = function(containerId, inputName) {
