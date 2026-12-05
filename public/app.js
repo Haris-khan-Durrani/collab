@@ -4897,15 +4897,16 @@ window.initHrUserCalendar = function() {
 };
 
 function syncHrCalViewButtons() {
-  ['weekly', 'monthly', 'yearly'].forEach(v => {
+  ['daily', 'weekly', 'monthly', 'yearly'].forEach(v => {
     const btn = document.getElementById(`btn-hrcal-${v}`);
     const active = hrCalState.view === v;
     if (btn) {
       btn.className = active
-        ? 'px-3 py-1.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
-        : 'px-3 py-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900';
+        ? 'px-2.5 py-1.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
+        : 'px-2.5 py-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900';
     }
   });
+  document.getElementById('hr-cal-daily-wrap')?.classList.toggle('hidden', hrCalState.view !== 'daily');
   document.getElementById('hr-cal-weekly-wrap')?.classList.toggle('hidden', hrCalState.view !== 'weekly');
   document.getElementById('hr-cal-monthly-wrap')?.classList.toggle('hidden', hrCalState.view !== 'monthly');
   document.getElementById('hr-cal-yearly-wrap')?.classList.toggle('hidden', hrCalState.view !== 'yearly');
@@ -4922,7 +4923,8 @@ window.shiftHrCalendarPeriod = function(dir) {
     hrCalState.anchorDate = localDateStr(new Date());
   } else {
     const dt = new Date(hrCalState.anchorDate + 'T12:00:00Z');
-    if (hrCalState.view === 'weekly') dt.setUTCDate(dt.getUTCDate() + dir * 7);
+    if (hrCalState.view === 'daily') dt.setUTCDate(dt.getUTCDate() + dir);
+    else if (hrCalState.view === 'weekly') dt.setUTCDate(dt.getUTCDate() + dir * 7);
     else if (hrCalState.view === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + dir);
     else dt.setUTCFullYear(dt.getUTCFullYear() + dir);
     hrCalState.anchorDate = dt.toISOString().substring(0, 10);
@@ -5050,12 +5052,14 @@ window.bookHrCalSlot = function(dateStr, startHour) {
 window.loadHrUserCalendar = async function() {
   const thead = document.getElementById('hr-cal-grid-thead');
   const tbody = document.getElementById('hr-cal-grid-tbody');
+  const dailyWrap = document.getElementById('hr-cal-daily-wrap');
   const monthGrid = document.getElementById('hr-cal-monthly-grid');
   const yearWrap = document.getElementById('hr-cal-yearly-wrap');
   const uid = hrCalState.selectedUserId || state.user?.id;
   const anchor = hrCalState.anchorDate || localDateStr(new Date());
   const view = hrCalState.view || 'weekly';
 
+  if (view === 'daily' && dailyWrap) dailyWrap.innerHTML = `<div class="py-10 text-center text-slate-400 text-xs">Loading daily schedule...</div>`;
   if (view === 'weekly' && tbody) tbody.innerHTML = `<tr><td colspan="8" class="py-10 text-center text-slate-400">Loading weekly calendar...</td></tr>`;
   if (view === 'monthly' && monthGrid) monthGrid.innerHTML = `<div class="col-span-7 py-10 text-center text-slate-400">Loading monthly calendar...</div>`;
   if (view === 'yearly' && yearWrap) yearWrap.innerHTML = `<div class="col-span-full py-10 text-center text-slate-400">Loading yearly overview...</div>`;
@@ -5080,6 +5084,9 @@ window.loadHrUserCalendar = async function() {
       else if (view === 'monthly') {
         const d = new Date(res.weekStart + 'T12:00:00Z');
         wlEl.textContent = d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+      } else if (view === 'daily') {
+        const d = new Date(res.weekStart + 'T12:00:00Z');
+        wlEl.textContent = d.toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' });
       } else {
         wlEl.textContent = `${res.weekStart}  →  ${res.weekEnd}`;
       }
@@ -5091,6 +5098,82 @@ window.loadHrUserCalendar = async function() {
     document.getElementById('hr-cal-kpi-booked').textContent = `${s.bookedHours || 0}h`;
     document.getElementById('hr-cal-kpi-util').textContent = `${s.utilizationPct || 0}% utilized`;
     document.getElementById('hr-cal-kpi-free').textContent = `${s.freeHours || 0}h`;
+
+    // ---- RENDER DAILY VIEW (Single-Day Full-Detail Hourly Timeline) ----
+    if (view === 'daily' && dailyWrap) {
+      const day = (res.days || [])[0];
+      if (!day) {
+        dailyWrap.innerHTML = `<div class="py-10 text-center text-slate-400 text-xs">No schedule data for this day.</div>`;
+        return;
+      }
+      const toMins = (hhmm) => {
+        const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+        return (h || 0) * 60 + (m || 0);
+      };
+      const bannerHtml = day.leave
+        ? `<div class="px-5 py-3 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-bold">🏖 Approved Leave: ${escapeHtml(day.leave.reason)}</div>`
+        : (day.offInfo && day.offInfo.isOff
+          ? `<div class="px-5 py-3 bg-purple-50 dark:bg-purple-950/30 border-b border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200 text-xs font-bold">🏖 ${escapeHtml(day.offInfo.label)} (Non-Working Day)</div>`
+          : '');
+      const dueTasksHtml = (day.allDayTasks || []).length > 0 ? `
+        <div class="px-5 py-3 bg-slate-50/80 dark:bg-slate-900/40 border-b border-slate-200 dark:border-slate-700 space-y-1.5">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">📋 All-Day Due Tasks (${day.allDayTasks.length})</div>
+          <div class="flex flex-wrap gap-1.5">
+            ${day.allDayTasks.map(t => `
+              <button type="button" onclick="openDiscussionModal('task', ${t.id})"
+                class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:border-blue-500 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                📋 ${escapeHtml(t.title)} ${t.project_title ? `<span class="text-slate-400 font-normal">(${escapeHtml(t.project_title)})</span>` : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      ` : '';
+
+      const hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+      const rowsHtml = hours.map(hr => {
+        const hrLabel = hr === 12 ? '12:00 PM' : (hr > 12 ? `${hr - 12}:00 PM` : `${hr}:00 AM`);
+        const slotStart = hr * 60;
+        const slotEnd = (hr + 1) * 60;
+        const overlapping = (day.blocks || []).filter(b => toMins(b.start_time) < slotEnd && toMins(b.end_time) > slotStart);
+
+        if (overlapping.length === 0) {
+          return `
+            <div class="flex items-center gap-4 px-5 py-2.5 border-b border-slate-100 dark:border-slate-700/70 hover:bg-slate-50/50 dark:hover:bg-slate-700/20">
+              <div class="w-20 shrink-0 font-mono text-xs font-bold text-slate-500">${hrLabel}</div>
+              <button type="button" onclick="bookHrCalSlot('${day.date}', ${hr})"
+                class="flex-1 text-left px-3.5 py-2 rounded-xl bg-emerald-50/60 hover:bg-emerald-100 dark:bg-emerald-950/20 dark:hover:bg-emerald-900/40 border border-dashed border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-between transition">
+                <span>🟢 Free Slot (${hrLabel})</span>
+                <span class="font-bold text-[11px]">+ Book Meeting</span>
+              </button>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="flex items-start gap-4 px-5 py-2.5 border-b border-slate-100 dark:border-slate-700/70">
+            <div class="w-20 shrink-0 font-mono text-xs font-bold text-slate-500 pt-2">${hrLabel}</div>
+            <div class="flex-1 grid grid-cols-1 md:grid-cols-2 gap-2">
+              ${overlapping.map(b => {
+                const isM = b.type === 'meeting';
+                return `
+                  <button type="button" onclick="${isM ? `openMeetingMomModal(${b.id})` : `openDiscussionModal('task', ${b.id})`}"
+                    class="text-left px-3.5 py-2.5 rounded-xl text-white shadow-xs transition ${isM ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'}">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-bold text-xs truncate">${isM ? '📅' : '🕒'} ${escapeHtml(b.title)}</span>
+                      <span class="text-[10px] font-mono opacity-90 shrink-0">${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)}</span>
+                    </div>
+                    ${b.subtitle ? `<div class="text-[11px] opacity-85 mt-0.5 truncate">${escapeHtml(b.subtitle)}${!isM && b.completion !== undefined ? ` • ${b.completion}% done` : ''}</div>` : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      dailyWrap.innerHTML = bannerHtml + dueTasksHtml + `<div class="divide-y divide-slate-100 dark:divide-slate-700">${rowsHtml}</div>`;
+      return;
+    }
 
     // ---- RENDER YEARLY VIEW (12 Monthly Cards) ----
     if (view === 'yearly' && yearWrap) {

@@ -1299,11 +1299,12 @@
                 <p class="text-xs text-slate-500 mt-0.5">Pick any team member below to inspect their full weekly schedule — Meetings, Time-Slot Tasks, Approved Leaves, Holidays, and Free slots.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <!-- Weekly / Monthly / Yearly Segmented Switcher -->
+                <!-- Daily / Weekly / Monthly / Yearly Segmented Switcher -->
                 <div class="inline-flex rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-700 text-xs font-bold">
-                  <button type="button" id="btn-hrcal-weekly" onclick="setHrCalView('weekly')" class="px-3 py-1.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs">Weekly</button>
-                  <button type="button" id="btn-hrcal-monthly" onclick="setHrCalView('monthly')" class="px-3 py-1.5 rounded-md text-slate-500 hover:text-slate-900">Monthly</button>
-                  <button type="button" id="btn-hrcal-yearly" onclick="setHrCalView('yearly')" class="px-3 py-1.5 rounded-md text-slate-500 hover:text-slate-900">Yearly</button>
+                  <button type="button" id="btn-hrcal-daily" onclick="setHrCalView('daily')" class="px-2.5 py-1.5 rounded-md text-slate-500 hover:text-slate-900">Daily</button>
+                  <button type="button" id="btn-hrcal-weekly" onclick="setHrCalView('weekly')" class="px-2.5 py-1.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs">Weekly</button>
+                  <button type="button" id="btn-hrcal-monthly" onclick="setHrCalView('monthly')" class="px-2.5 py-1.5 rounded-md text-slate-500 hover:text-slate-900">Monthly</button>
+                  <button type="button" id="btn-hrcal-yearly" onclick="setHrCalView('yearly')" class="px-2.5 py-1.5 rounded-md text-slate-500 hover:text-slate-900">Yearly</button>
                 </div>
                 <div class="flex items-center gap-1">
                   <button type="button" onclick="shiftHrCalendarPeriod(-1)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">← Prev</button>
@@ -1393,6 +1394,9 @@
               Compare All Team Side-by-Side →
             </button>
           </div>
+
+          <!-- VIEW 0: DAILY FULL-DETAIL TIMELINE (9 AM – 7 PM UAE) -->
+          <div id="hr-cal-daily-wrap" class="hidden bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden"></div>
 
           <!-- VIEW 1: WEEKLY 7-DAY HOURLY GRID (9 AM – 7 PM UAE) -->
           <div id="hr-cal-weekly-wrap" class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-x-auto">

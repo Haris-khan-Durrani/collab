@@ -6565,7 +6565,7 @@ app.post('/api/schedule/suggest-slot', authMiddleware, async (req, res) => {
 app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
   try {
     const targetUserId = Number(req.query.user_id || req.user.id);
-    const view = ['weekly', 'monthly', 'yearly'].includes(String(req.query.view || '').toLowerCase())
+    const view = ['daily', 'weekly', 'monthly', 'yearly'].includes(String(req.query.view || '').toLowerCase())
       ? String(req.query.view).toLowerCase()
       : 'weekly';
     const todayStr = getLocalDateStr();
@@ -6575,7 +6575,10 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
 
     let rangeStart = anchorStr;
     let rangeEnd = anchorStr;
-    if (view === 'weekly') {
+    if (view === 'daily') {
+      rangeStart = anchorStr;
+      rangeEnd = anchorStr;
+    } else if (view === 'weekly') {
       const dt = new Date(anchorStr + 'T12:00:00Z');
       const dow = dt.getUTCDay();
       dt.setUTCDate(dt.getUTCDate() + (dow === 0 ? -6 : 1 - dow));
@@ -6795,9 +6798,11 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
     let workingDaysCount = 0;
     let leaveDaysCount = 0;
 
-    const totalDays = view === 'weekly'
-      ? 7
-      : new Date(Date.UTC(Number(rangeStart.split('-')[0]), Number(rangeStart.split('-')[1]), 0)).getUTCDate();
+    const totalDays = view === 'daily'
+      ? 1
+      : (view === 'weekly'
+        ? 7
+        : new Date(Date.UTC(Number(rangeStart.split('-')[0]), Number(rangeStart.split('-')[1]), 0)).getUTCDate());
 
     for (let i = 0; i < totalDays; i++) {
       const dStr = addDaysToDateStr(rangeStart, i);
