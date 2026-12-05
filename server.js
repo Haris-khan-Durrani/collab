@@ -6561,6 +6561,205 @@ app.post('/api/schedule/suggest-slot', authMiddleware, async (req, res) => {
   }
 });
 
+// HR User-Wise Weekly Calendar API (Shows exact Meetings, Time-Slot Tasks, All-Day Tasks, Approved Leaves, Holidays & Free Hours)
+app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
+  try {
+    const targetUserId = Number(req.query.user_id || req.user.id);
+    const todayStr = getLocalDateStr();
+    // Default week_start = Monday of current week
+    let weekStartStr = req.query.week_start && /^\d{4}-\d{2}-\d{2}$/.test(req.query.week_start)
+      ? req.query.week_start
+      : null;
+    if (!weekStartStr) {
+      const dt = new Date(todayStr + 'T12:00:00Z');
+      const dow = dt.getUTCDay(); // 0=Sun..6=Sat
+      const diffToMon = (dow === 0 ? -6 : 1 - dow);
+      dt.setUTCDate(dt.getUTCDate() + diffToMon);
+      weekStartStr = dt.toISOString().substring(0, 10);
+    }
+    const weekEndStr = addDaysToDateStr(weekStartStr, 6);
+
+    const [[userRow]] = await pool.query(`
+      SELECT u.id, u.first_name, u.last_name, u.email, u.phone,
+             GROUP_CONCAT(DISTINCT r.name SEPARATOR ', ') AS role_names
+      FROM users u
+      LEFT JOIN model_has_roles mhr ON mhr.model_id = u.id AND mhr.model_type LIKE '%User'
+      LEFT JOIN roles r ON r.id = mhr.role_id
+      WHERE u.id = ?
+      GROUP BY u.id
+    `, [targetUserId]);
+
+    if (!userRow) {
+      return res.status(404).json({ error: true, message: 'User not found' });
+    }
+
+    const heldWsIds = await getHeldWorkspaceIds();
+    const heldCondM = heldWsIds.length ? `AND m.workspace_id NOT IN (${heldWsIds.join(',')})` : '';
+    const heldCondT = heldWsIds.length ? `AND t.workspace_id NOT IN (${heldWsIds.join(',')})` : '';
+
+    const [
+      [meetings],
+      [taskSlots],
+      [dueTasks],
+      [leaves]
+    ] = await Promise.all([
+      pool.query(`
+        SELECT m.id, m.title, m.start_date_time, m.end_date_time, m.workspace_id,
+               (SELECT COUNT(*) FROM meeting_user mu2 WHERE mu2.meeting_id = m.id) AS participants_count
+        FROM meetings m
+        JOIN meeting_user mu ON mu.meeting_id = m.id
+        WHERE mu.user_id = ?
+          AND DATE(m.start_date_time) BETWEEN ? AND ?
+          ${heldCondM}
+        ORDER BY m.start_date_time ASC
+      `, [targetUserId, weekStartStr, weekEndStr]),
+      pool.query(`
+        SELECT t.id, t.title, t.completion_percentage, p.title AS project_title, s.title AS status_title,
+               tte.entry_date, tte.start_time, tte.end_time
+        FROM task_time_entries tte
+        JOIN tasks t ON t.id = tte.task_id
+        JOIN task_user tu ON tu.task_id = t.id
+        LEFT JOIN projects p ON p.id = t.project_id
+        LEFT JOIN statuses s ON s.id = t.status_id
+        WHERE tu.user_id = ?
+          AND tte.entry_date BETWEEN ? AND ?
+          AND tte.start_time IS NOT NULL AND tte.end_time IS NOT NULL
+          ${heldCondT}
+        ORDER BY tte.entry_date ASC, tte.start_time ASC
+      `, [targetUserId, weekStartStr, weekEndStr]),
+      pool.query(`
+        SELECT t.id, t.title, t.due_date, t.completion_percentage, p.title AS project_title, s.title AS status_title
+        FROM tasks t
+        JOIN task_user tu ON tu.task_id = t.id
+        LEFT JOIN projects p ON p.id = t.project_id
+        LEFT JOIN statuses s ON s.id = t.status_id
+        WHERE tu.user_id = ?
+          AND t.due_date IS NOT NULL
+          AND DATE(t.due_date) BETWEEN ? AND ?
+          ${heldCondT}
+        ORDER BY t.due_date ASC
+      `, [targetUserId, weekStartStr, weekEndStr]),
+      pool.query(`
+        SELECT id, from_date, to_date, reason, status
+        FROM leave_requests
+        WHERE user_id = ?
+          AND LOWER(COALESCE(status, '')) = 'approved'
+          AND DATE(from_date) <= ? AND DATE(to_date) >= ?
+      `, [targetUserId, weekEndStr, weekStartStr]).catch(() => [[]])
+    ]);
+
+    const calCfg = await getHolidayCalendarConfig();
+    const days = [];
+    let totalMeetings = 0;
+    let totalTasks = 0;
+    let bookedMinutes = 0;
+    let workingDaysCount = 0;
+    let leaveDaysCount = 0;
+
+    for (let i = 0; i < 7; i++) {
+      const dStr = addDaysToDateStr(weekStartStr, i);
+      const offInfo = getOffDayInfo(dStr, calCfg);
+      const leaveObj = (leaves || []).find(lv => {
+        const f = String(lv.from_date || '').substring(0, 10);
+        const t = String(lv.to_date || '').substring(0, 10);
+        return dStr >= f && dStr <= t;
+      });
+
+      const dayBlocks = [];
+      meetings.forEach(m => {
+        if (String(m.start_date_time).substring(0, 10) === dStr) {
+          const st = String(m.start_date_time).substring(11, 16);
+          const en = String(m.end_date_time).substring(11, 16);
+          const dur = Math.max(15, hhmmToMins(en) - hhmmToMins(st));
+          bookedMinutes += dur;
+          totalMeetings++;
+          dayBlocks.push({
+            type: 'meeting',
+            id: m.id,
+            title: m.title,
+            start_time: st,
+            end_time: en,
+            subtitle: `${m.participants_count || 1} attendee(s)`
+          });
+        }
+      });
+
+      const slottedTaskIds = new Set();
+      taskSlots.forEach(t => {
+        if (String(t.entry_date).substring(0, 10) === dStr) {
+          slottedTaskIds.add(Number(t.id));
+          const st = String(t.start_time).substring(0, 5);
+          const en = String(t.end_time).substring(0, 5);
+          const dur = Math.max(15, hhmmToMins(en) - hhmmToMins(st));
+          bookedMinutes += dur;
+          totalTasks++;
+          dayBlocks.push({
+            type: 'task',
+            id: t.id,
+            title: t.title,
+            start_time: st,
+            end_time: en,
+            subtitle: t.project_title || t.status_title || 'Task',
+            completion: Number(t.completion_percentage || 0)
+          });
+        }
+      });
+
+      const allDayTasks = dueTasks
+        .filter(t => String(t.due_date).substring(0, 10) === dStr && !slottedTaskIds.has(Number(t.id)))
+        .map(t => ({
+          id: t.id,
+          title: t.title,
+          project_title: t.project_title || '',
+          status_title: t.status_title || '',
+          completion: Number(t.completion_percentage || 0)
+        }));
+
+      if (leaveObj) leaveDaysCount++;
+      else if (!offInfo.isOff) workingDaysCount++;
+
+      dayBlocks.sort((a, b) => a.start_time.localeCompare(b.start_time));
+      days.push({
+        date: dStr,
+        isToday: dStr === todayStr,
+        offInfo,
+        leave: leaveObj ? { reason: leaveObj.reason || 'Approved Leave' } : null,
+        blocks: dayBlocks,
+        allDayTasks
+      });
+    }
+
+    const totalWorkHours = workingDaysCount * 10; // 9 AM – 7 PM (10 hrs/day)
+    const bookedHours = Math.round((bookedMinutes / 60) * 10) / 10;
+    const freeHours = Math.max(0, Math.round((totalWorkHours - bookedHours) * 10) / 10);
+    const utilizationPct = totalWorkHours > 0 ? Math.min(100, Math.round((bookedHours / totalWorkHours) * 100)) : 0;
+
+    res.json({
+      error: false,
+      weekStart: weekStartStr,
+      weekEnd: weekEndStr,
+      user: {
+        id: userRow.id,
+        name: `${userRow.first_name} ${userRow.last_name || ''}`.trim(),
+        email: userRow.email,
+        phone: userRow.phone,
+        role: userRow.role_names || 'Team Member'
+      },
+      summary: {
+        totalMeetings,
+        totalTasks,
+        bookedHours,
+        freeHours,
+        utilizationPct,
+        leaveDaysCount
+      },
+      days
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
 // Public Tokenized Live ICS Calendar Feed (Subscribe in Google Calendar, Outlook, Zoho, or Apple Calendar)
 app.get('/api/calendar/feed/:scope/:token.ics', async (req, res) => {
   try {

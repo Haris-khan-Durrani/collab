@@ -212,6 +212,14 @@
             <span id="nav-meetings-badge" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold">0</span>
           </button>
 
+          <button data-tab="hr-calendar" class="nav-tab w-full flex items-center justify-between px-3 py-2.5 lg:py-2 rounded-lg text-xs font-medium transition text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60">
+            <span class="flex items-center gap-2.5">
+              <i data-lucide="calendar-days" class="w-4 h-4"></i>
+              <span>User Calendar (HR)</span>
+            </span>
+            <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold">LIVE</span>
+          </button>
+
           <div id="people-sidebar-section" class="pt-3 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">People & Access</div>
 
           <button data-tab="team" data-perm="manage_users" class="nav-tab perm-gated-nav w-full flex items-center justify-between px-3 py-2.5 lg:py-2 rounded-lg text-xs font-medium transition text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60">
@@ -1273,6 +1281,100 @@
               </div>
               <div id="rep-mom-timeline-list" class="p-5 space-y-4 text-xs"></div>
             </div>
+          </div>
+        </section>
+
+        <!-- =====================================================
+             TAB 4B: USER-WISE VISUAL CALENDAR (HR & MANAGEMENT)
+        ====================================================== -->
+        <section id="tab-hr-calendar" class="tab-panel hidden space-y-5">
+          <!-- Top Bar: Title, Mode Switch & Week Controls -->
+          <div class="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>📅 User-Wise Visual Calendar &amp; Availability Board</span>
+                  <span class="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">HR / Management View</span>
+                </h3>
+                <p class="text-xs text-slate-500 mt-0.5">Select any team member to see their exact weekly calendar — Meetings, Time-Slot Tasks, Approved Leaves, Holidays, and Free slots at a glance.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="shiftHrCalendarWeek(-7)" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">← Prev Week</button>
+                <button type="button" onclick="shiftHrCalendarWeek(0)" class="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 text-xs font-bold">This Week</button>
+                <button type="button" onclick="shiftHrCalendarWeek(7)" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">Next Week →</button>
+                <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-semibold">🖨 Print</button>
+              </div>
+            </div>
+
+            <!-- User Picker Strip (1-Tap Employee Switcher + Search) -->
+            <div class="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Select Team Member</span>
+                <input type="text" id="hr-cal-user-search" oninput="filterHrCalUsers(this.value)" placeholder="🔍 Filter employee..."
+                  class="px-3 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs w-52 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              </div>
+              <div id="hr-cal-user-strip" class="flex items-center gap-2 overflow-x-auto pb-1 custom-scrollbar"></div>
+            </div>
+          </div>
+
+          <!-- Selected Employee Summary & Weekly Capacity KPIs -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-4 bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div id="hr-cal-user-avatar" class="w-12 h-12 rounded-2xl bg-blue-600 text-white font-bold text-base flex items-center justify-center shrink-0 shadow-sm">--</div>
+                <div class="min-w-0">
+                  <div id="hr-cal-user-name" class="text-sm font-bold text-slate-900 dark:text-white truncate">Select a User</div>
+                  <div id="hr-cal-user-meta" class="text-[11px] text-slate-500 truncate">—</div>
+                  <div id="hr-cal-week-label" class="text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400 mt-0.5"></div>
+                </div>
+              </div>
+              <button type="button" onclick="openMeetingForHrCalUser()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0">+ Book</button>
+            </div>
+
+            <div class="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                <div class="text-[10px] font-bold uppercase text-slate-400">Meetings</div>
+                <div id="hr-cal-kpi-meetings" class="text-2xl font-bold text-emerald-600 mt-0.5">0</div>
+                <div class="text-[10px] text-slate-400">This week</div>
+              </div>
+              <div class="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                <div class="text-[10px] font-bold uppercase text-slate-400">Scheduled Tasks</div>
+                <div id="hr-cal-kpi-tasks" class="text-2xl font-bold text-blue-600 mt-0.5">0</div>
+                <div class="text-[10px] text-slate-400">Time-slotted</div>
+              </div>
+              <div class="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                <div class="text-[10px] font-bold uppercase text-slate-400">Booked Hours</div>
+                <div id="hr-cal-kpi-booked" class="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">0h</div>
+                <div id="hr-cal-kpi-util" class="text-[10px] text-slate-400">0% utilized</div>
+              </div>
+              <div class="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 shadow-sm bg-emerald-50/30 dark:bg-emerald-950/10">
+                <div class="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">Free Capacity</div>
+                <div id="hr-cal-kpi-free" class="text-2xl font-bold text-emerald-600 mt-0.5">0h</div>
+                <div class="text-[10px] text-emerald-700/70 dark:text-emerald-400/70">Available to book</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Clear Visual Legend -->
+          <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
+            <div class="flex flex-wrap items-center gap-4">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-100 border border-emerald-400"></span> <strong>Free Slot</strong> (Click to book)</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-600"></span> <strong>Meeting</strong></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-blue-600"></span> <strong>Time-Slot Task</strong></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-500"></span> <strong>Approved Leave</strong></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-purple-600"></span> <strong>Holiday / Off-Day</strong></span>
+            </div>
+            <button type="button" onclick="switchTab('meetings'); setMeetingsTabMode('availability');" class="text-blue-600 dark:text-blue-400 font-semibold hover:underline">
+              Compare All Team Side-by-Side →
+            </button>
+          </div>
+
+          <!-- 7-Day Hourly Visual Calendar Grid (9 AM – 7 PM UAE) -->
+          <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs min-w-[980px]">
+              <thead id="hr-cal-grid-thead"></thead>
+              <tbody id="hr-cal-grid-tbody" class="divide-y divide-slate-200 dark:divide-slate-700"></tbody>
+            </table>
           </div>
         </section>
 

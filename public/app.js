@@ -4844,12 +4844,13 @@ window.switchTab = function(tabName) {
     projects: 'Projects Management',
     tasks: 'Tasks & Time-Slot Execution',
     meetings: 'Meetings & Agendas',
+    'hr-calendar': 'User Calendar & Availability (HR)',
     team: 'Team Members & Workload',
     clients: 'Clients Directory',
     workspaces: 'Workspaces',
     cron: 'Automated Cron Scheduler & Email Engine',
-    'email-settings': 'SMTP Email Settings (Admin & Super Admin Only)',
-    settings: 'Statuses, Priorities, Tags & Roles',
+    'email-settings': 'SMTP, WhatsApp & Google Calendar Settings',
+    settings: 'Company Calendar, Statuses, Priorities, Tags & Roles',
     activity: 'System Audit Log & Leave Approvals'
   };
   document.getElementById('page-title').textContent = titles[tabName] || 'Task Manager';
@@ -4857,8 +4858,255 @@ window.switchTab = function(tabName) {
     loadEmailSettings();
   } else if (tabName === 'meetings') {
     setMeetingsTabMode(state.meetingsTabMode || 'calendar');
+  } else if (tabName === 'hr-calendar') {
+    initHrUserCalendar();
   } else if (tabName === 'team') {
     setTeamTabMode(workloadReportState.tabMode || 'workload');
+  }
+};
+
+// ============================================================================
+// TAB 4B: HR USER-WISE VISUAL WEEKLY CALENDAR (FREE / MEETINGS / TASKS / LEAVES)
+// ============================================================================
+const hrCalState = {
+  selectedUserId: null,
+  weekStart: null, // YYYY-MM-DD (Monday)
+  lastData: null
+};
+
+function getMondayOfWeekStr(baseDateStr = null) {
+  const str = baseDateStr || localDateStr(new Date());
+  const dt = new Date(str + 'T12:00:00Z');
+  const dow = dt.getUTCDay();
+  const diff = dow === 0 ? -6 : 1 - dow;
+  dt.setUTCDate(dt.getUTCDate() + diff);
+  return dt.toISOString().substring(0, 10);
+}
+
+window.initHrUserCalendar = function() {
+  if (!hrCalState.weekStart) hrCalState.weekStart = getMondayOfWeekStr();
+  if (!hrCalState.selectedUserId) {
+    hrCalState.selectedUserId = Number(state.user?.id || state.meta?.users?.[0]?.id || 1);
+  }
+  renderHrCalUserStrip();
+  loadHrUserCalendar();
+};
+
+function renderHrCalUserStrip() {
+  const strip = document.getElementById('hr-cal-user-strip');
+  if (!strip) return;
+  const searchVal = (document.getElementById('hr-cal-user-search')?.value || '').trim().toLowerCase();
+  const users = state.meta?.users || [];
+  strip.innerHTML = users.map(u => {
+    const uid = Number(u.id);
+    const isAct = uid === Number(hrCalState.selectedUserId);
+    const fullName = `${u.first_name || ''} ${u.last_name || ''}`.trim();
+    const initials = ((u.first_name?.[0] || '') + (u.last_name?.[0] || '')).toUpperCase();
+    const matches = !searchVal || fullName.toLowerCase().includes(searchVal) || String(u.email || '').toLowerCase().includes(searchVal);
+    return `
+      <button type="button" data-hr-user-name="${escapeHtml(fullName.toLowerCase())}"
+        onclick="selectHrCalUser(${uid})"
+        class="${matches ? '' : 'hidden '}shrink-0 flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition ${
+          isAct
+            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+            : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+        }">
+        <span class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold ${
+          isAct ? 'bg-white/20 text-white' : 'bg-blue-100 dark:bg-slate-700 text-blue-700 dark:text-blue-300'
+        }">${initials}</span>
+        <span class="whitespace-nowrap">${escapeHtml(fullName)}</span>
+      </button>
+    `;
+  }).join('');
+}
+
+window.filterHrCalUsers = function(q) {
+  const term = String(q || '').trim().toLowerCase();
+  document.querySelectorAll('#hr-cal-user-strip button[data-hr-user-name]').forEach(btn => {
+    const name = btn.getAttribute('data-hr-user-name') || '';
+    btn.classList.toggle('hidden', Boolean(term) && !name.includes(term));
+  });
+};
+
+window.selectHrCalUser = function(uid) {
+  hrCalState.selectedUserId = Number(uid);
+  renderHrCalUserStrip();
+  loadHrUserCalendar();
+};
+
+window.shiftHrCalendarWeek = function(deltaDays) {
+  if (deltaDays === 0 || !hrCalState.weekStart) {
+    hrCalState.weekStart = getMondayOfWeekStr();
+  } else {
+    const dt = new Date(hrCalState.weekStart + 'T12:00:00Z');
+    dt.setUTCDate(dt.getUTCDate() + deltaDays);
+    hrCalState.weekStart = dt.toISOString().substring(0, 10);
+  }
+  loadHrUserCalendar();
+};
+
+window.openMeetingForHrCalUser = function() {
+  openMeetingModal('individual');
+  const preIds = [...new Set([Number(state.user?.id), Number(hrCalState.selectedUserId)].filter(Boolean))];
+  renderAvatarChipCheckboxes('mt-users-checkboxes', 'mt_user_ids', preIds);
+  updateMeetingNextSlotPreview();
+};
+
+window.bookHrCalSlot = function(dateStr, startHour) {
+  bookAvailableSlot(hrCalState.selectedUserId, dateStr, startHour);
+};
+
+window.loadHrUserCalendar = async function() {
+  const thead = document.getElementById('hr-cal-grid-thead');
+  const tbody = document.getElementById('hr-cal-grid-tbody');
+  if (!thead || !tbody) return;
+  const uid = hrCalState.selectedUserId || state.user?.id;
+  const ws = hrCalState.weekStart || getMondayOfWeekStr();
+
+  tbody.innerHTML = `<tr><td colspan="8" class="py-10 text-center text-slate-400">Loading weekly calendar...</td></tr>`;
+  try {
+    const res = await apiFetch(`/api/schedule/user-calendar?user_id=${encodeURIComponent(uid)}&week_start=${encodeURIComponent(ws)}`);
+    hrCalState.lastData = res;
+
+    // Update User Profile Header & KPIs
+    const u = res.user || {};
+    const initials = (u.name || 'U').split(' ').map(p => p[0] || '').join('').substring(0, 2).toUpperCase();
+    const avEl = document.getElementById('hr-cal-user-avatar');
+    if (avEl) avEl.textContent = initials;
+    const nmEl = document.getElementById('hr-cal-user-name');
+    if (nmEl) nmEl.textContent = u.name || 'Team Member';
+    const mtEl = document.getElementById('hr-cal-user-meta');
+    if (mtEl) mtEl.textContent = `${u.role || 'Member'}${u.email ? ' • ' + u.email : ''}`;
+    const wlEl = document.getElementById('hr-cal-week-label');
+    if (wlEl) wlEl.textContent = `${res.weekStart}  →  ${res.weekEnd}`;
+
+    const s = res.summary || {};
+    document.getElementById('hr-cal-kpi-meetings').textContent = s.totalMeetings || 0;
+    document.getElementById('hr-cal-kpi-tasks').textContent = s.totalTasks || 0;
+    document.getElementById('hr-cal-kpi-booked').textContent = `${s.bookedHours || 0}h`;
+    document.getElementById('hr-cal-kpi-util').textContent = `${s.utilizationPct || 0}% utilized`;
+    document.getElementById('hr-cal-kpi-free').textContent = `${s.freeHours || 0}h`;
+
+    const days = res.days || [];
+    const formatDayHdr = (dStr) => {
+      const d = new Date(dStr + 'T12:00:00Z');
+      return {
+        weekday: d.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' }),
+        dayNum: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' })
+      };
+    };
+
+    thead.innerHTML = `
+      <tr class="border-b border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/60">
+        <th class="py-3 px-3 w-20 text-[10px] font-bold uppercase text-slate-400 sticky left-0 bg-slate-50 dark:bg-slate-900 z-10">Time (UAE)</th>
+        ${days.map(day => {
+          const { weekday, dayNum } = formatDayHdr(day.date);
+          let hdrCls = 'text-slate-700 dark:text-slate-200';
+          let tagHtml = '';
+          if (day.leave) {
+            hdrCls = 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200';
+            tagHtml = `<div class="mt-1 px-1.5 py-0.5 rounded bg-amber-500 text-white text-[9px] font-bold truncate">🏖 On Leave</div>`;
+          } else if (day.offInfo && day.offInfo.isOff) {
+            hdrCls = 'bg-purple-50/70 dark:bg-purple-950/30 text-purple-900 dark:text-purple-200';
+            tagHtml = `<div class="mt-1 px-1.5 py-0.5 rounded bg-purple-600 text-white text-[9px] font-bold truncate">🏖 ${escapeHtml(day.offInfo.label)}</div>`;
+          } else if (day.isToday) {
+            hdrCls = 'bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200';
+            tagHtml = `<div class="mt-1 inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold">TODAY</div>`;
+          }
+          return `
+            <th class="py-2.5 px-2 text-center border-l border-slate-200/80 dark:border-slate-700 min-w-[125px] ${hdrCls}">
+              <div class="text-[10px] font-bold uppercase opacity-75">${weekday}</div>
+              <div class="text-xs font-extrabold">${dayNum}</div>
+              ${tagHtml}
+            </th>
+          `;
+        }).join('')}
+      </tr>
+    `;
+
+    const hasAnyAllDay = days.some(d => (d.allDayTasks || []).length > 0);
+    const allDayRowHtml = hasAnyAllDay ? `
+      <tr class="bg-slate-50/50 dark:bg-slate-900/30">
+        <td class="py-2 px-3 text-[10px] font-bold uppercase text-slate-400 sticky left-0 bg-slate-50 dark:bg-slate-900 z-10 border-r border-slate-200 dark:border-slate-700">Due Tasks</td>
+        ${days.map(day => `
+          <td class="p-1.5 border-l border-slate-200/80 dark:border-slate-700 align-top space-y-1">
+            ${(day.allDayTasks || []).map(t => `
+              <button type="button" onclick="openDiscussionModal('task', ${t.id})"
+                class="w-full text-left px-2 py-1 rounded-md bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 border border-slate-300/80 dark:border-slate-600 text-[10px] font-semibold text-slate-800 dark:text-slate-200 truncate">
+                📋 ${escapeHtml(t.title)}
+              </button>
+            `).join('') || '<span class="text-[10px] text-slate-300">—</span>'}
+          </td>
+        `).join('')}
+      </tr>
+    ` : '';
+
+    const toMins = (hhmm) => {
+      const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    };
+
+    const hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+    const hourRowsHtml = hours.map(hr => {
+      const hrLabel = hr === 12 ? '12:00 PM' : (hr > 12 ? `${hr - 12}:00 PM` : `${hr}:00 AM`);
+      const slotStart = hr * 60;
+      const slotEnd = (hr + 1) * 60;
+
+      return `
+        <tr>
+          <td class="py-2.5 px-3 font-mono text-[11px] font-bold text-slate-500 sticky left-0 bg-white dark:bg-slate-800 z-10 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">${hrLabel}</td>
+          ${days.map(day => {
+            if (day.leave) {
+              return `<td class="p-1.5 border-l border-slate-200/70 dark:border-slate-700 bg-amber-50/40 dark:bg-amber-950/15 text-center text-[10px] text-amber-700/70 font-semibold">On Leave</td>`;
+            }
+            if (day.offInfo && day.offInfo.isOff) {
+              return `<td class="p-1.5 border-l border-slate-200/70 dark:border-slate-700 bg-purple-50/35 dark:bg-purple-950/15 text-center text-[10px] text-purple-600/70 font-semibold">Off Day</td>`;
+            }
+
+            const overlapping = (day.blocks || []).filter(b => toMins(b.start_time) < slotEnd && toMins(b.end_time) > slotStart);
+            if (overlapping.length === 0) {
+              return `
+                <td class="p-1.5 border-l border-slate-200/70 dark:border-slate-700 align-middle">
+                  <button type="button" onclick="bookHrCalSlot('${day.date}', ${hr})"
+                    title="Free on ${day.date} at ${hrLabel} • Click to book for ${escapeHtml(u.name)}"
+                    class="w-full py-2.5 rounded-lg bg-emerald-50/60 hover:bg-emerald-100 dark:bg-emerald-950/20 dark:hover:bg-emerald-900/40 border border-dashed border-emerald-300/80 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold transition group">
+                    <span class="group-hover:hidden">Free</span>
+                    <span class="hidden group-hover:inline font-bold">+ Book Slot</span>
+                  </button>
+                </td>
+              `;
+            }
+
+            return `
+              <td class="p-1.5 border-l border-slate-200/70 dark:border-slate-700 align-top space-y-1">
+                ${overlapping.map(b => {
+                  const isMeeting = b.type === 'meeting';
+                  const cardCls = isMeeting
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs';
+                  const clickFn = isMeeting
+                    ? `openMeetingMomModal(${b.id})`
+                    : `openDiscussionModal('task', ${b.id})`;
+                  return `
+                    <button type="button" onclick="${clickFn}"
+                      title="${escapeHtml(b.title)} (${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)})"
+                      class="w-full text-left px-2 py-1.5 rounded-lg transition ${cardCls}">
+                      <div class="font-bold text-[10px] leading-tight truncate">${isMeeting ? '📅' : '🕒'} ${escapeHtml(b.title)}</div>
+                      <div class="text-[9px] opacity-90 font-mono mt-0.5 truncate">${formatTime12h(b.start_time)}–${formatTime12h(b.end_time)}</div>
+                      ${b.subtitle ? `<div class="text-[9px] opacity-80 truncate">${escapeHtml(b.subtitle)}</div>` : ''}
+                    </button>
+                  `;
+                }).join('')}
+              </td>
+            `;
+          }).join('')}
+        </tr>
+      `;
+    }).join('');
+
+    tbody.innerHTML = allDayRowHtml + hourRowsHtml;
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="8" class="py-8 text-center text-red-500">${escapeHtml(err.message)}</td></tr>`;
   }
 };
 
