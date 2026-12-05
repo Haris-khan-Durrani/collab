@@ -6561,23 +6561,36 @@ app.post('/api/schedule/suggest-slot', authMiddleware, async (req, res) => {
   }
 });
 
-// HR User-Wise Weekly Calendar API (Shows exact Meetings, Time-Slot Tasks, All-Day Tasks, Approved Leaves, Holidays & Free Hours)
+// HR User-Wise Calendar API (Supports Weekly, Monthly, and Yearly Views)
 app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
   try {
     const targetUserId = Number(req.query.user_id || req.user.id);
+    const view = ['weekly', 'monthly', 'yearly'].includes(String(req.query.view || '').toLowerCase())
+      ? String(req.query.view).toLowerCase()
+      : 'weekly';
     const todayStr = getLocalDateStr();
-    // Default week_start = Monday of current week
-    let weekStartStr = req.query.week_start && /^\d{4}-\d{2}-\d{2}$/.test(req.query.week_start)
-      ? req.query.week_start
-      : null;
-    if (!weekStartStr) {
-      const dt = new Date(todayStr + 'T12:00:00Z');
-      const dow = dt.getUTCDay(); // 0=Sun..6=Sat
-      const diffToMon = (dow === 0 ? -6 : 1 - dow);
-      dt.setUTCDate(dt.getUTCDate() + diffToMon);
-      weekStartStr = dt.toISOString().substring(0, 10);
+    const anchorStr = (req.query.anchor_date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.anchor_date))
+      ? req.query.anchor_date
+      : ((req.query.week_start && /^\d{4}-\d{2}-\d{2}$/.test(req.query.week_start)) ? req.query.week_start : todayStr);
+
+    let rangeStart = anchorStr;
+    let rangeEnd = anchorStr;
+    if (view === 'weekly') {
+      const dt = new Date(anchorStr + 'T12:00:00Z');
+      const dow = dt.getUTCDay();
+      dt.setUTCDate(dt.getUTCDate() + (dow === 0 ? -6 : 1 - dow));
+      rangeStart = dt.toISOString().substring(0, 10);
+      rangeEnd = addDaysToDateStr(rangeStart, 6);
+    } else if (view === 'monthly') {
+      const [yr, mo] = anchorStr.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+      rangeStart = `${yr}-${String(mo).padStart(2, '0')}-01`;
+      rangeEnd = `${yr}-${String(mo).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    } else {
+      const yr = Number(anchorStr.split('-')[0]);
+      rangeStart = `${yr}-01-01`;
+      rangeEnd = `${yr}-12-31`;
     }
-    const weekEndStr = addDaysToDateStr(weekStartStr, 6);
 
     const [[userRow]] = await pool.query(`
       SELECT u.id, u.first_name, u.last_name, u.email, u.phone,
@@ -6612,7 +6625,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
           AND DATE(m.start_date_time) BETWEEN ? AND ?
           ${heldCondM}
         ORDER BY m.start_date_time ASC
-      `, [targetUserId, weekStartStr, weekEndStr]),
+      `, [targetUserId, rangeStart, rangeEnd]),
       pool.query(`
         SELECT t.id, t.title, t.completion_percentage, p.title AS project_title, s.title AS status_title,
                tte.entry_date, tte.start_time, tte.end_time
@@ -6626,7 +6639,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
           AND tte.start_time IS NOT NULL AND tte.end_time IS NOT NULL
           ${heldCondT}
         ORDER BY tte.entry_date ASC, tte.start_time ASC
-      `, [targetUserId, weekStartStr, weekEndStr]),
+      `, [targetUserId, rangeStart, rangeEnd]),
       pool.query(`
         SELECT t.id, t.title, t.due_date, t.completion_percentage, p.title AS project_title, s.title AS status_title
         FROM tasks t
@@ -6638,17 +6651,143 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
           AND DATE(t.due_date) BETWEEN ? AND ?
           ${heldCondT}
         ORDER BY t.due_date ASC
-      `, [targetUserId, weekStartStr, weekEndStr]),
+      `, [targetUserId, rangeStart, rangeEnd]),
       pool.query(`
         SELECT id, from_date, to_date, reason, status
         FROM leave_requests
         WHERE user_id = ?
           AND LOWER(COALESCE(status, '')) = 'approved'
           AND DATE(from_date) <= ? AND DATE(to_date) >= ?
-      `, [targetUserId, weekEndStr, weekStartStr]).catch(() => [[]])
+      `, [targetUserId, rangeEnd, rangeStart]).catch(() => [[]])
     ]);
 
     const calCfg = await getHolidayCalendarConfig();
+    const userPayload = {
+      id: userRow.id,
+      name: `${userRow.first_name} ${userRow.last_name || ''}`.trim(),
+      email: userRow.email,
+      phone: userRow.phone,
+      role: userRow.role_names || 'Team Member'
+    };
+
+    // Index items by date string for O(1) lookup across week / month / year
+    const meetingsByDate = {};
+    meetings.forEach(m => {
+      const d = String(m.start_date_time).substring(0, 10);
+      (meetingsByDate[d] = meetingsByDate[d] || []).push(m);
+    });
+    const slotsByDate = {};
+    taskSlots.forEach(t => {
+      const d = String(t.entry_date).substring(0, 10);
+      (slotsByDate[d] = slotsByDate[d] || []).push(t);
+    });
+    const dueByDate = {};
+    dueTasks.forEach(t => {
+      const d = String(t.due_date).substring(0, 10);
+      (dueByDate[d] = dueByDate[d] || []).push(t);
+    });
+
+    const isLeaveOn = (dStr) => (leaves || []).find(lv => {
+      const f = String(lv.from_date || '').substring(0, 10);
+      const t = String(lv.to_date || '').substring(0, 10);
+      return dStr >= f && dStr <= t;
+    });
+
+    // YEARLY VIEW: 12 monthly rollups
+    if (view === 'yearly') {
+      const yr = Number(rangeStart.split('-')[0]);
+      const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+      const months = [];
+      let totalMeetings = 0;
+      let totalTasks = 0;
+      let totalBookedMins = 0;
+      let totalWorkDays = 0;
+      let totalLeaveDays = 0;
+
+      for (let mIdx = 0; mIdx < 12; mIdx++) {
+        const daysInMo = new Date(Date.UTC(yr, mIdx + 1, 0)).getUTCDate();
+        let mMeetings = 0;
+        let mTasks = 0;
+        let mDueTasks = 0;
+        let mBookedMins = 0;
+        let mWorkDays = 0;
+        let mLeaveDays = 0;
+        let mHolidays = 0;
+        let mBusyDays = 0;
+
+        for (let day = 1; day <= daysInMo; day++) {
+          const dStr = `${yr}-${String(mIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          const off = getOffDayInfo(dStr, calCfg);
+          const lv = isLeaveOn(dStr);
+          if (lv) mLeaveDays++;
+          else if (off.isOff) { if (off.type === 'holiday') mHolidays++; }
+          else mWorkDays++;
+
+          const dM = meetingsByDate[dStr] || [];
+          const dS = slotsByDate[dStr] || [];
+          const dD = dueByDate[dStr] || [];
+          if (dM.length || dS.length) mBusyDays++;
+          dM.forEach(m => {
+            mMeetings++;
+            mBookedMins += Math.max(15, hhmmToMins(String(m.end_date_time).substring(11, 16)) - hhmmToMins(String(m.start_date_time).substring(11, 16)));
+          });
+          dS.forEach(t => {
+            mTasks++;
+            mBookedMins += Math.max(15, hhmmToMins(String(t.end_time).substring(0, 5)) - hhmmToMins(String(t.start_time).substring(0, 5)));
+          });
+          mDueTasks += dD.length;
+        }
+
+        totalMeetings += mMeetings;
+        totalTasks += mTasks;
+        totalBookedMins += mBookedMins;
+        totalWorkDays += mWorkDays;
+        totalLeaveDays += mLeaveDays;
+
+        const mWorkHrs = mWorkDays * 10;
+        const mBookedHrs = Math.round((mBookedMins / 60) * 10) / 10;
+        const mFreeHrs = Math.max(0, Math.round((mWorkHrs - mBookedHrs) * 10) / 10);
+        const mUtil = mWorkHrs > 0 ? Math.min(100, Math.round((mBookedHrs / mWorkHrs) * 100)) : 0;
+
+        months.push({
+          month: `${yr}-${String(mIdx + 1).padStart(2, '0')}`,
+          name: monthNames[mIdx],
+          meetings: mMeetings,
+          tasks: mTasks,
+          dueTasks: mDueTasks,
+          bookedHours: mBookedHrs,
+          freeHours: mFreeHrs,
+          utilizationPct: mUtil,
+          leaveDays: mLeaveDays,
+          holidays: mHolidays,
+          busyDays: mBusyDays,
+          workingDays: mWorkDays
+        });
+      }
+
+      const yrWorkHrs = totalWorkDays * 10;
+      const yrBookedHrs = Math.round((totalBookedMins / 60) * 10) / 10;
+      const yrFreeHrs = Math.max(0, Math.round((yrWorkHrs - yrBookedHrs) * 10) / 10);
+      return res.json({
+        error: false,
+        view: 'yearly',
+        year: yr,
+        weekStart: rangeStart,
+        weekEnd: rangeEnd,
+        user: userPayload,
+        summary: {
+          totalMeetings,
+          totalTasks,
+          bookedHours: yrBookedHrs,
+          freeHours: yrFreeHrs,
+          utilizationPct: yrWorkHrs > 0 ? Math.min(100, Math.round((yrBookedHrs / yrWorkHrs) * 100)) : 0,
+          leaveDaysCount: totalLeaveDays
+        },
+        months
+      });
+    }
+
+    // WEEKLY or MONTHLY VIEW: per-day breakdown
     const days = [];
     let totalMeetings = 0;
     let totalTasks = 0;
@@ -6656,57 +6795,56 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
     let workingDaysCount = 0;
     let leaveDaysCount = 0;
 
-    for (let i = 0; i < 7; i++) {
-      const dStr = addDaysToDateStr(weekStartStr, i);
-      const offInfo = getOffDayInfo(dStr, calCfg);
-      const leaveObj = (leaves || []).find(lv => {
-        const f = String(lv.from_date || '').substring(0, 10);
-        const t = String(lv.to_date || '').substring(0, 10);
-        return dStr >= f && dStr <= t;
-      });
+    const totalDays = view === 'weekly'
+      ? 7
+      : new Date(Date.UTC(Number(rangeStart.split('-')[0]), Number(rangeStart.split('-')[1]), 0)).getUTCDate();
 
+    for (let i = 0; i < totalDays; i++) {
+      const dStr = addDaysToDateStr(rangeStart, i);
+      const offInfo = getOffDayInfo(dStr, calCfg);
+      const leaveObj = isLeaveOn(dStr);
       const dayBlocks = [];
-      meetings.forEach(m => {
-        if (String(m.start_date_time).substring(0, 10) === dStr) {
-          const st = String(m.start_date_time).substring(11, 16);
-          const en = String(m.end_date_time).substring(11, 16);
-          const dur = Math.max(15, hhmmToMins(en) - hhmmToMins(st));
-          bookedMinutes += dur;
-          totalMeetings++;
-          dayBlocks.push({
-            type: 'meeting',
-            id: m.id,
-            title: m.title,
-            start_time: st,
-            end_time: en,
-            subtitle: `${m.participants_count || 1} attendee(s)`
-          });
-        }
+      let dayBookedMins = 0;
+
+      (meetingsByDate[dStr] || []).forEach(m => {
+        const st = String(m.start_date_time).substring(11, 16);
+        const en = String(m.end_date_time).substring(11, 16);
+        const dur = Math.max(15, hhmmToMins(en) - hhmmToMins(st));
+        bookedMinutes += dur;
+        dayBookedMins += dur;
+        totalMeetings++;
+        dayBlocks.push({
+          type: 'meeting',
+          id: m.id,
+          title: m.title,
+          start_time: st,
+          end_time: en,
+          subtitle: `${m.participants_count || 1} attendee(s)`
+        });
       });
 
       const slottedTaskIds = new Set();
-      taskSlots.forEach(t => {
-        if (String(t.entry_date).substring(0, 10) === dStr) {
-          slottedTaskIds.add(Number(t.id));
-          const st = String(t.start_time).substring(0, 5);
-          const en = String(t.end_time).substring(0, 5);
-          const dur = Math.max(15, hhmmToMins(en) - hhmmToMins(st));
-          bookedMinutes += dur;
-          totalTasks++;
-          dayBlocks.push({
-            type: 'task',
-            id: t.id,
-            title: t.title,
-            start_time: st,
-            end_time: en,
-            subtitle: t.project_title || t.status_title || 'Task',
-            completion: Number(t.completion_percentage || 0)
-          });
-        }
+      (slotsByDate[dStr] || []).forEach(t => {
+        slottedTaskIds.add(Number(t.id));
+        const st = String(t.start_time).substring(0, 5);
+        const en = String(t.end_time).substring(0, 5);
+        const dur = Math.max(15, hhmmToMins(en) - hhmmToMins(st));
+        bookedMinutes += dur;
+        dayBookedMins += dur;
+        totalTasks++;
+        dayBlocks.push({
+          type: 'task',
+          id: t.id,
+          title: t.title,
+          start_time: st,
+          end_time: en,
+          subtitle: t.project_title || t.status_title || 'Task',
+          completion: Number(t.completion_percentage || 0)
+        });
       });
 
-      const allDayTasks = dueTasks
-        .filter(t => String(t.due_date).substring(0, 10) === dStr && !slottedTaskIds.has(Number(t.id)))
+      const allDayTasks = (dueByDate[dStr] || [])
+        .filter(t => !slottedTaskIds.has(Number(t.id)))
         .map(t => ({
           id: t.id,
           title: t.title,
@@ -6724,27 +6862,23 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
         isToday: dStr === todayStr,
         offInfo,
         leave: leaveObj ? { reason: leaveObj.reason || 'Approved Leave' } : null,
+        bookedHours: Math.round((dayBookedMins / 60) * 10) / 10,
         blocks: dayBlocks,
         allDayTasks
       });
     }
 
-    const totalWorkHours = workingDaysCount * 10; // 9 AM – 7 PM (10 hrs/day)
+    const totalWorkHours = workingDaysCount * 10;
     const bookedHours = Math.round((bookedMinutes / 60) * 10) / 10;
     const freeHours = Math.max(0, Math.round((totalWorkHours - bookedHours) * 10) / 10);
     const utilizationPct = totalWorkHours > 0 ? Math.min(100, Math.round((bookedHours / totalWorkHours) * 100)) : 0;
 
     res.json({
       error: false,
-      weekStart: weekStartStr,
-      weekEnd: weekEndStr,
-      user: {
-        id: userRow.id,
-        name: `${userRow.first_name} ${userRow.last_name || ''}`.trim(),
-        email: userRow.email,
-        phone: userRow.phone,
-        role: userRow.role_names || 'Team Member'
-      },
+      view,
+      weekStart: rangeStart,
+      weekEnd: rangeEnd,
+      user: userPayload,
       summary: {
         totalMeetings,
         totalTasks,

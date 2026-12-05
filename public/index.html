@@ -1296,24 +1296,49 @@
                   <span>📅 User-Wise Visual Calendar &amp; Availability Board</span>
                   <span class="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">HR / Management View</span>
                 </h3>
-                <p class="text-xs text-slate-500 mt-0.5">Select any team member to see their exact weekly calendar — Meetings, Time-Slot Tasks, Approved Leaves, Holidays, and Free slots at a glance.</p>
+                <p class="text-xs text-slate-500 mt-0.5">Pick any team member below to inspect their full weekly schedule — Meetings, Time-Slot Tasks, Approved Leaves, Holidays, and Free slots.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <button type="button" onclick="shiftHrCalendarWeek(-7)" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">← Prev Week</button>
-                <button type="button" onclick="shiftHrCalendarWeek(0)" class="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 text-xs font-bold">This Week</button>
-                <button type="button" onclick="shiftHrCalendarWeek(7)" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">Next Week →</button>
+                <!-- Weekly / Monthly / Yearly Segmented Switcher -->
+                <div class="inline-flex rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-700 text-xs font-bold">
+                  <button type="button" id="btn-hrcal-weekly" onclick="setHrCalView('weekly')" class="px-3 py-1.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs">Weekly</button>
+                  <button type="button" id="btn-hrcal-monthly" onclick="setHrCalView('monthly')" class="px-3 py-1.5 rounded-md text-slate-500 hover:text-slate-900">Monthly</button>
+                  <button type="button" id="btn-hrcal-yearly" onclick="setHrCalView('yearly')" class="px-3 py-1.5 rounded-md text-slate-500 hover:text-slate-900">Yearly</button>
+                </div>
+                <div class="flex items-center gap-1">
+                  <button type="button" onclick="shiftHrCalendarPeriod(-1)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">← Prev</button>
+                  <button type="button" id="hr-cal-today-btn" onclick="shiftHrCalendarPeriod(0)" class="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 text-xs font-bold">Today</button>
+                  <button type="button" onclick="shiftHrCalendarPeriod(1)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">Next →</button>
+                </div>
+                <input type="date" id="hr-cal-jump-date" onchange="jumpHrCalendarToDate(this.value)" title="Jump to date"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold" />
                 <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-semibold">🖨 Print</button>
               </div>
             </div>
 
-            <!-- User Picker Strip (1-Tap Employee Switcher + Search) -->
+            <!-- User Picker Bar (Dropdown + Prev/Next Stepper + Search + Clean Wrapping Grid — Zero Horizontal Scrollbar) -->
             <div class="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Select Team Member</span>
-                <input type="text" id="hr-cal-user-search" oninput="filterHrCalUsers(this.value)" placeholder="🔍 Filter employee..."
-                  class="px-3 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs w-52 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Team Member</span>
+                  <div class="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 overflow-hidden">
+                    <button type="button" onclick="stepHrCalUser(-1)" title="Previous Employee" class="px-2.5 py-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300">‹</button>
+                    <select id="hr-cal-user-select" onchange="selectHrCalUser(this.value)"
+                      class="px-2.5 py-1.5 bg-transparent text-xs font-bold text-slate-800 dark:text-white focus:outline-none min-w-[170px]"></select>
+                    <button type="button" onclick="stepHrCalUser(1)" title="Next Employee" class="px-2.5 py-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300">›</button>
+                  </div>
+                  <span id="hr-cal-user-count" class="text-[11px] text-slate-400 font-medium"></span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <input type="text" id="hr-cal-user-search" oninput="filterHrCalUsers(this.value)" placeholder="🔍 Quick filter employee..."
+                    class="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs w-48 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  <button type="button" id="hr-cal-toggle-chips-btn" onclick="toggleHrCalUserChips()"
+                    class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Hide List
+                  </button>
+                </div>
               </div>
-              <div id="hr-cal-user-strip" class="flex items-center gap-2 overflow-x-auto pb-1 custom-scrollbar"></div>
+              <div id="hr-cal-user-strip" class="flex flex-wrap items-center gap-1.5 pt-0.5"></div>
             </div>
           </div>
 
@@ -1369,13 +1394,24 @@
             </button>
           </div>
 
-          <!-- 7-Day Hourly Visual Calendar Grid (9 AM – 7 PM UAE) -->
-          <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-x-auto">
+          <!-- VIEW 1: WEEKLY 7-DAY HOURLY GRID (9 AM – 7 PM UAE) -->
+          <div id="hr-cal-weekly-wrap" class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-x-auto">
             <table class="w-full text-left border-collapse text-xs min-w-[980px]">
               <thead id="hr-cal-grid-thead"></thead>
               <tbody id="hr-cal-grid-tbody" class="divide-y divide-slate-200 dark:divide-slate-700"></tbody>
             </table>
           </div>
+
+          <!-- VIEW 2: MONTHLY 7-COLUMN CALENDAR GRID -->
+          <div id="hr-cal-monthly-wrap" class="hidden bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-4">
+            <div class="grid grid-cols-7 gap-2 mb-2 text-center text-[11px] font-bold uppercase text-slate-400">
+              <div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div><div>Sun</div>
+            </div>
+            <div id="hr-cal-monthly-grid" class="grid grid-cols-7 gap-2"></div>
+          </div>
+
+          <!-- VIEW 3: YEARLY 12-MONTH EXECUTIVE OVERVIEW -->
+          <div id="hr-cal-yearly-wrap" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></div>
         </section>
 
         <!-- =====================================================
