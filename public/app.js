@@ -2117,6 +2117,11 @@ window.updateMeetingNextSlotPreview = function() {
     }
   }
 
+  // Refresh live Free/Busy badges & Double-Booking conflict check for the chosen Date & Time Slot
+  if (typeof refreshMeetingModalAvailability === 'function') {
+    refreshMeetingModalAvailability();
+  }
+
   if (!box || !txt) return;
   if (freq === 'none' || !dateVal) { box.classList.add('hidden'); return; }
   const st = document.getElementById('mt-start-time').value;
@@ -3619,9 +3624,13 @@ function renderHolidayCalendarSettings() {
   const pRec = document.getElementById('cal-pause-rec-tasks');
   const pRem = document.getElementById('cal-pause-reminders');
   const pMt = document.getElementById('cal-pause-rec-meetings');
+  const pDb = document.getElementById('cal-prevent-double-booking');
+  const pBuf = document.getElementById('cal-meeting-buffer');
   if (pRec) pRec.checked = draftHolidayCalendar.pause_recurring_tasks !== false;
   if (pRem) pRem.checked = draftHolidayCalendar.pause_task_reminders !== false;
   if (pMt) pMt.checked = draftHolidayCalendar.pause_recurring_meetings !== false;
+  if (pDb) pDb.checked = Boolean(draftHolidayCalendar.prevent_double_booking);
+  if (pBuf) pBuf.value = String(Number(draftHolidayCalendar.meeting_buffer_minutes || 0));
 
   const listEl = document.getElementById('cal-holidays-list');
   if (!listEl) return;
@@ -3704,6 +3713,8 @@ window.saveHolidayCalendarSettings = async function() {
     pause_recurring_tasks: Boolean(document.getElementById('cal-pause-rec-tasks')?.checked),
     pause_task_reminders: Boolean(document.getElementById('cal-pause-reminders')?.checked),
     pause_recurring_meetings: Boolean(document.getElementById('cal-pause-rec-meetings')?.checked),
+    prevent_double_booking: Boolean(document.getElementById('cal-prevent-double-booking')?.checked),
+    meeting_buffer_minutes: Number(document.getElementById('cal-meeting-buffer')?.value || 0),
     holidays: draftHolidayCalendar.holidays || []
   };
   if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
@@ -4422,6 +4433,162 @@ window.selectAllTaskUsers = function(selectAll = true) {
 window.refreshAvatarChipStyles = function(containerId, inputName) {
   const checkedIds = Array.from(document.querySelectorAll(`input[name="${inputName}"]:checked`)).map(cb => Number(cb.value));
   renderAvatarChipCheckboxes(containerId, inputName, checkedIds);
+  if (containerId === 'mt-users-checkboxes' && typeof applyMeetingAvailabilityBadges === 'function') {
+    applyMeetingAvailabilityBadges();
+  }
+};
+
+// ============================================================================
+// LIVE FREE / BUSY BADGES & DOUBLE-BOOKING CONFLICT CHECK INSIDE + MEETING
+// ============================================================================
+const mtModalAvailCache = {};
+
+window.refreshMeetingModalAvailability = async function(force = false) {
+  const dateVal = document.getElementById('mt-date')?.value;
+  if (!dateVal) return;
+  try {
+    if (!force && mtModalAvailCache[dateVal] && (Date.now() - mtModalAvailCache[dateVal].ts) < 20000) {
+      applyMeetingAvailabilityBadges();
+      return;
+    }
+    const res = await apiFetch(`/api/schedule/availability?date=${encodeURIComponent(dateVal)}`);
+    mtModalAvailCache[dateVal] = { ts: Date.now(), data: res };
+    applyMeetingAvailabilityBadges();
+  } catch { /* ignore */ }
+};
+
+window.applyMeetingAvailabilityBadges = function() {
+  const dateVal = document.getElementById('mt-date')?.value;
+  const startVal = document.getElementById('mt-start-time')?.value;
+  const endVal = document.getElementById('mt-end-time')?.value;
+  const editId = Number(document.getElementById('mt-edit-id')?.value || 0);
+  const banner = document.getElementById('meeting-conflict-banner');
+  const cached = dateVal ? mtModalAvailCache[dateVal]?.data : null;
+  if (!cached || !startVal || !endVal) {
+    if (banner) banner.classList.add('hidden');
+    return;
+  }
+
+  const toMins = (hhmm) => {
+    const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+  const buffer = Number(cached.meetingBufferMinutes || state.meta?.holidayCalendar?.meeting_buffer_minutes || 0);
+  const reqStart = toMins(startVal) - buffer;
+  const reqEnd = toMins(endVal) + buffer;
+  const strictLock = Boolean(cached.preventDoubleBooking || state.meta?.holidayCalendar?.prevent_double_booking);
+
+  const busyMap = {};
+  (cached.schedule || []).forEach(member => {
+    const hits = (member.blocks || []).filter(b => {
+      if (b.type === 'meeting' && editId && Number(b.id) === editId) return false;
+      return toMins(b.start_time) < reqEnd && toMins(b.end_time) > reqStart;
+    });
+    busyMap[Number(member.user_id)] = { name: member.name, hits };
+  });
+
+  const selectedConflicts = [];
+  document.querySelectorAll('#mt-users-checkboxes label[data-picker-user-name]').forEach(lbl => {
+    const cb = lbl.querySelector('input[name="mt_user_ids"]');
+    if (!cb) return;
+    const uid = Number(cb.value);
+    const info = busyMap[uid];
+    let pill = lbl.querySelector('.mt-avail-pill');
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.className = 'mt-avail-pill text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0';
+      const checkCircle = lbl.lastElementChild;
+      lbl.insertBefore(pill, checkCircle);
+    }
+    if (info && info.hits.length > 0) {
+      const first = info.hits[0];
+      pill.textContent = `Busy ${formatTime12h(first.start_time)}`;
+      pill.title = info.hits.map(h => `${h.title} (${formatTime12h(h.start_time)}–${formatTime12h(h.end_time)})`).join('\n');
+      pill.className = 'mt-avail-pill text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 bg-red-100 text-red-700 border border-red-200';
+      if (cb.checked) {
+        selectedConflicts.push({ name: info.name, first });
+      }
+    } else {
+      pill.textContent = 'Free';
+      pill.title = 'Available during this time slot';
+      pill.className = 'mt-avail-pill text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 bg-emerald-100 text-emerald-700 border border-emerald-200';
+    }
+  });
+
+  if (!banner) return;
+  if (selectedConflicts.length === 0) {
+    banner.classList.add('hidden');
+    return;
+  }
+
+  const conflictListHtml = selectedConflicts.slice(0, 4).map(c =>
+    `<span class="inline-block px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-800 border border-red-200 dark:border-red-800 text-[10px] font-semibold"><strong>${escapeHtml(c.name)}</strong>: ${escapeHtml(c.first.title)} (${formatTime12h(c.first.start_time)}–${formatTime12h(c.first.end_time)})</span>`
+  ).join(' ');
+
+  if (strictLock) {
+    banner.className = 'p-2.5 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-[11px] space-y-1.5';
+    banner.innerHTML = `
+      <div class="font-bold flex items-center justify-between gap-2">
+        <span>🛡️ Conflict Lock ON: ${selectedConflicts.length} selected attendee(s) already booked</span>
+        <button type="button" onclick="suggestCommonFreeMeetingSlot()" class="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">✨ Find Free Slot</button>
+      </div>
+      <div class="flex flex-wrap gap-1">${conflictListHtml}</div>
+      ${state.user?.isStrictAdmin ? `
+        <label class="flex items-center gap-1.5 pt-1 text-[10px] font-semibold text-red-700 dark:text-red-300 cursor-pointer">
+          <input type="checkbox" id="mt-conflict-override" class="rounded text-red-600" />
+          <span>Admin Override: Allow double-booking anyway</span>
+        </label>
+      ` : ''}
+    `;
+  } else {
+    banner.className = 'p-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-[11px] space-y-1.5';
+    banner.innerHTML = `
+      <div class="font-bold flex items-center justify-between gap-2">
+        <span>⚠️ Heads up: ${selectedConflicts.length} attendee(s) busy (Flexible Mode — overlapping allowed)</span>
+        <button type="button" onclick="suggestCommonFreeMeetingSlot()" class="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">✨ Find Free Slot</button>
+      </div>
+      <div class="flex flex-wrap gap-1">${conflictListHtml}</div>
+    `;
+  }
+  banner.classList.remove('hidden');
+};
+
+window.suggestCommonFreeMeetingSlot = async function() {
+  const user_ids = Array.from(document.querySelectorAll('input[name="mt_user_ids"]:checked')).map(cb => Number(cb.value));
+  if (user_ids.length === 0) {
+    showToast('Select at least one attendee first.', 'error');
+    return;
+  }
+  const dateVal = document.getElementById('mt-date')?.value || localDateStr(new Date());
+  const st = document.getElementById('mt-start-time')?.value || '10:00';
+  const en = document.getElementById('mt-end-time')?.value || '11:00';
+  const [sh, sm] = st.split(':').map(Number);
+  const [eh, em] = en.split(':').map(Number);
+  const dur = Math.max(30, ((eh * 60 + em) - (sh * 60 + sm)) || 60);
+  const exclude_meeting_id = Number(document.getElementById('mt-edit-id')?.value || 0) || null;
+
+  const btn = document.getElementById('mt-suggest-slot-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Scanning...'; }
+  try {
+    const res = await apiFetch('/api/schedule/suggest-slot', {
+      method: 'POST',
+      body: JSON.stringify({ date: dateVal, duration_minutes: dur, user_ids, exclude_meeting_id })
+    });
+    if (res.found) {
+      document.getElementById('mt-date').value = res.date;
+      document.getElementById('mt-start-time').value = res.start_time;
+      document.getElementById('mt-end-time').value = res.end_time;
+      showToast(res.message);
+      delete mtModalAvailCache[res.date];
+      updateMeetingNextSlotPreview();
+    } else {
+      showToast(res.message || 'No common free slot found.', 'error');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '✨ Suggest Free Slot'; }
+  }
 };
 
 window.selectAllProjUsers = function() {
@@ -5492,6 +5659,7 @@ function bindEvents() {
       send_email_notification: document.getElementById('mt-send-email').checked,
       notify_mode,
       update_recurring_series,
+      allow_conflict_override: Boolean(document.getElementById('mt-conflict-override')?.checked),
       client_ids: Array.from(document.querySelectorAll('input[name="mt_client_ids"]:checked')).map(cb => Number(cb.value)),
       guests: draftMeetingGuests,
       generate_future_weeks: 4,

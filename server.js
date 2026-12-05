@@ -116,6 +116,8 @@ const DEFAULT_HOLIDAY_CALENDAR = {
   pause_recurring_tasks: true,
   pause_task_reminders: true,
   pause_recurring_meetings: true,
+  prevent_double_booking: false, // When true, blocks scheduling overlapping meetings for the same person
+  meeting_buffer_minutes: 0, // Optional buffer (0, 10, 15 mins) between meetings
   holidays: [] // [{ id, date: 'YYYY-MM-DD', name: 'UAE National Day' }]
 };
 
@@ -133,6 +135,8 @@ async function getHolidayCalendarConfig() {
       pause_recurring_tasks: parsed.pause_recurring_tasks !== false,
       pause_task_reminders: parsed.pause_task_reminders !== false,
       pause_recurring_meetings: parsed.pause_recurring_meetings !== false,
+      prevent_double_booking: Boolean(parsed.prevent_double_booking),
+      meeting_buffer_minutes: Math.max(0, Math.min(60, Number(parsed.meeting_buffer_minutes) || 0)),
       holidays: Array.isArray(parsed.holidays)
         ? parsed.holidays
             .filter(h => h && h.date && /^\d{4}-\d{2}-\d{2}$/.test(String(h.date)))
@@ -150,6 +154,8 @@ async function saveHolidayCalendarConfig(cfg) {
     pause_recurring_tasks: cfg.pause_recurring_tasks !== false,
     pause_task_reminders: cfg.pause_task_reminders !== false,
     pause_recurring_meetings: cfg.pause_recurring_meetings !== false,
+    prevent_double_booking: Boolean(cfg.prevent_double_booking),
+    meeting_buffer_minutes: Math.max(0, Math.min(60, Number(cfg.meeting_buffer_minutes) || 0)),
     holidays: (Array.isArray(cfg.holidays) ? cfg.holidays : [])
       .filter(h => h && h.date && /^\d{4}-\d{2}-\d{2}$/.test(String(h.date)))
       .map(h => ({
@@ -579,6 +585,80 @@ function buildIcsEventString({ uid, title, date, startTime, endTime, description
 
 function makeUserFeedToken(userId, secret) {
   return crypto.createHmac('sha256', secret || JWT_SECRET).update(`cal_feed_${userId}`).digest('hex').slice(0, 24);
+}
+
+function hhmmToMins(tStr) {
+  const [h, m] = String(tStr || '00:00').split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+function minsToHhmm(totalMins) {
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+async function findScheduleConflicts({ date, startTime, endTime, userIds = [], excludeMeetingId = null, bufferMinutes = 0 }) {
+  const uids = [...new Set((userIds || []).map(Number).filter(Boolean))];
+  if (!date || !startTime || !endTime || uids.length === 0) return [];
+  const reqStart = hhmmToMins(startTime) - (Number(bufferMinutes) || 0);
+  const reqEnd = hhmmToMins(endTime) + (Number(bufferMinutes) || 0);
+
+  const [uRows] = await pool.query('SELECT id, first_name, last_name, email FROM users WHERE id IN (?)', [uids]);
+  const userMap = {};
+  uRows.forEach(u => { userMap[u.id] = { name: `${u.first_name} ${u.last_name || ''}`.trim(), email: u.email || '' }; });
+
+  const [mRows] = await pool.query(`
+    SELECT m.id, m.title, m.start_date_time, m.end_date_time, mu.user_id
+    FROM meetings m
+    JOIN meeting_user mu ON mu.meeting_id = m.id
+    WHERE DATE(m.start_date_time) = ?
+      AND mu.user_id IN (?)
+      ${excludeMeetingId ? 'AND m.id != ?' : ''}
+  `, excludeMeetingId ? [date, uids, Number(excludeMeetingId)] : [date, uids]);
+
+  const conflicts = [];
+  mRows.forEach(m => {
+    const ms = hhmmToMins(String(m.start_date_time).substring(11, 16));
+    const me = hhmmToMins(String(m.end_date_time).substring(11, 16));
+    if (ms < reqEnd && me > reqStart) {
+      conflicts.push({
+        user_id: Number(m.user_id),
+        user_name: userMap[m.user_id]?.name || `User #${m.user_id}`,
+        type: 'meeting',
+        title: m.title,
+        start_time: String(m.start_date_time).substring(11, 16),
+        end_time: String(m.end_date_time).substring(11, 16)
+      });
+    }
+  });
+
+  const [tRows] = await pool.query(`
+    SELECT t.id, t.title, tte.start_time, tte.end_time, tu.user_id
+    FROM task_time_entries tte
+    JOIN tasks t ON t.id = tte.task_id
+    JOIN task_user tu ON tu.task_id = t.id
+    WHERE tte.entry_date = ?
+      AND tte.start_time IS NOT NULL AND tte.end_time IS NOT NULL
+      AND tu.user_id IN (?)
+  `, [date, uids]);
+
+  tRows.forEach(t => {
+    const ts = hhmmToMins(String(t.start_time).substring(0, 5));
+    const te = hhmmToMins(String(t.end_time).substring(0, 5));
+    if (ts < reqEnd && te > reqStart) {
+      conflicts.push({
+        user_id: Number(t.user_id),
+        user_name: userMap[t.user_id]?.name || `User #${t.user_id}`,
+        type: 'task',
+        title: t.title,
+        start_time: String(t.start_time).substring(0, 5),
+        end_time: String(t.end_time).substring(0, 5)
+      });
+    }
+  });
+
+  return conflicts;
 }
 
 async function getHeldWorkspaceIds() {
@@ -3928,11 +4008,38 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       recurring_frequency = 'weekly', // 'daily' | 'weekly' | 'biweekly' | 'monthly'
       generate_future_weeks = 4, // Auto-populate next N occurrences on the weekly calendar
       agenda_notes = '',
-      send_email_notification = true
+      send_email_notification = true,
+      allow_conflict_override = false
     } = req.body;
 
     if (!title || !meeting_date || !start_time || !end_time) {
+      await conn.rollback();
       return res.status(400).json({ error: true, message: 'Meeting title, date, start time, and end time are required' });
+    }
+
+    const rawUserIds = Array.isArray(user_ids) ? user_ids.map(Number).filter(Boolean) : [];
+    const finalUserIds = [...new Set(rawUserIds.length > 0 ? rawUserIds : [req.user.id])];
+
+    // Enforce Prevent Double-Booking setting (when enabled and not overridden by Super Admin / Admin)
+    const conflictCalCfg = await getHolidayCalendarConfig();
+    if (conflictCalCfg.prevent_double_booking && !(allow_conflict_override && req.user.isStrictAdmin)) {
+      const conflicts = await findScheduleConflicts({
+        date: meeting_date,
+        startTime: start_time,
+        endTime: end_time,
+        userIds: finalUserIds,
+        bufferMinutes: conflictCalCfg.meeting_buffer_minutes || 0
+      });
+      if (conflicts.length > 0) {
+        await conn.rollback();
+        const summaryStr = conflicts.slice(0, 3).map(c => `${c.user_name} (${c.start_time}–${c.end_time}: ${c.title})`).join('; ');
+        return res.status(409).json({
+          error: true,
+          code: 'DOUBLE_BOOKING_CONFLICT',
+          conflicts,
+          message: `Scheduling conflict blocked: ${summaryStr}. Click "Suggest Free Slot" or adjust attendees.`
+        });
+      }
     }
 
     const wsId = Number(workspace_id || req.user.default_workspace_id || 5);
@@ -3945,8 +4052,6 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
     `, [wsId, String(req.user.id), title.trim(), startDateTime, endDateTime]);
 
     const meetingId = ins.insertId;
-    const rawUserIds = Array.isArray(user_ids) ? user_ids.map(Number).filter(Boolean) : [];
-    const finalUserIds = [...new Set(rawUserIds.length > 0 ? rawUserIds : [req.user.id])];
     if (finalUserIds.length > 0) {
       await conn.query('INSERT INTO meeting_user (meeting_id, user_id) VALUES ?', [finalUserIds.map(uid => [meetingId, uid])]);
     }
@@ -4306,6 +4411,31 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
     }
 
     const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
+    // Sync postponed/rescheduled slot directly to Google Calendar
+    const [pEmailRows] = pIds.length
+      ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [pIds])
+      : [[]];
+    const postponeEmails = [...pEmailRows.map(r => r.email), ...guestsList.map(g => g.email).filter(Boolean)];
+    syncMeetingToGoogleCalendar({
+      meetingId,
+      title: mt.title,
+      date: new_date,
+      startTime: new_start_time,
+      endTime: new_end_time,
+      description: `${rec.agenda_notes || ''}${reason ? `\nRescheduled Reason: ${reason}` : ''}`.trim(),
+      attendeeEmails: postponeEmails,
+      existingEventId: rec.google_event_id || null
+    }).then(async (gRes) => {
+      if (gRes && gRes.eventId && !rec.google_event_id) {
+        const latestGov = await getMeetingGovernanceStore();
+        if (latestGov.records[meetingId]) {
+          latestGov.records[meetingId].google_event_id = gRes.eventId;
+          latestGov.records[meetingId].google_html_link = gRes.htmlLink;
+          await saveMeetingGovernanceStore(latestGov);
+        }
+      }
+    }).catch(() => {});
+
     if (Boolean(send_email_notification) && guestsList.length > 0) {
       await sendEmailToGuests(guestsList, {
         subject: `⏳ [Meeting Postponed / Rescheduled] ${mt.title} → ${new_date} (${formatTime12h(new_start_time)})`,
@@ -4354,7 +4484,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       client_ids,
       guests,
       notify_mode = 'none', // 'none' | 'new_only' | 'all'
-      update_recurring_series = false
+      update_recurring_series = false,
+      allow_conflict_override = false
     } = req.body;
 
     const finalTitle = (title && title.trim()) ? title.trim() : existing.title;
@@ -4367,6 +4498,30 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
     const finalEnd = end_time || origEnd;
     const startDateTime = `${finalDate} ${finalStart.length === 5 ? finalStart + ':00' : finalStart}`;
     const endDateTime = `${finalDate} ${finalEnd.length === 5 ? finalEnd + ':00' : finalEnd}`;
+
+    // Enforce Prevent Double-Booking on edits if enabled
+    const editCheckUsers = Array.isArray(user_ids) ? [...new Set(user_ids.map(Number).filter(Boolean))] : [];
+    const editCalCfg = await getHolidayCalendarConfig();
+    if (editCalCfg.prevent_double_booking && editCheckUsers.length > 0 && !(allow_conflict_override && req.user.isStrictAdmin)) {
+      const conflicts = await findScheduleConflicts({
+        date: finalDate,
+        startTime: finalStart,
+        endTime: finalEnd,
+        userIds: editCheckUsers,
+        excludeMeetingId: meetingId,
+        bufferMinutes: editCalCfg.meeting_buffer_minutes || 0
+      });
+      if (conflicts.length > 0) {
+        await conn.rollback();
+        const summaryStr = conflicts.slice(0, 3).map(c => `${c.user_name} (${c.start_time}–${c.end_time}: ${c.title})`).join('; ');
+        return res.status(409).json({
+          error: true,
+          code: 'DOUBLE_BOOKING_CONFLICT',
+          conflicts,
+          message: `Scheduling conflict blocked: ${summaryStr}. Click "Suggest Free Slot" or adjust attendees.`
+        });
+      }
+    }
 
     await conn.query(
       'UPDATE meetings SET workspace_id = ?, title = ?, start_date_time = ?, end_date_time = ?, updated_at = NOW() WHERE id = ?',
@@ -4995,6 +5150,8 @@ app.delete('/api/meetings/:id', authMiddleware, async (req, res) => {
     await pool.query('DELETE FROM meetings WHERE id = ?', [id]);
     const govStore = await getMeetingGovernanceStore();
     if (govStore.records[id]) {
+      const gEventId = govStore.records[id].google_event_id;
+      if (gEventId) deleteGoogleCalendarEvent(gEventId).catch(() => {});
       delete govStore.records[id];
       await saveMeetingGovernanceStore(govStore);
     }
@@ -6334,9 +6491,70 @@ app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
       date: dateStr,
       offDayInfo,
       googleConnected,
+      preventDoubleBooking: Boolean(calCfg.prevent_double_booking),
+      meetingBufferMinutes: Number(calCfg.meeting_buffer_minutes || 0),
       myFeedUrl: `${baseOrigin}/api/calendar/feed/user-${req.user.id}/${myToken}.ics`,
       companyFeedUrl: `${baseOrigin}/api/calendar/feed/company/${companyToken}.ics`,
       schedule
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Suggest the Earliest Common Free Slot (9:00 AM – 7:00 PM UAE) for All Selected Attendees (Skipping Off-Days & Holidays)
+app.post('/api/schedule/suggest-slot', authMiddleware, async (req, res) => {
+  try {
+    const {
+      date = getLocalDateStr(),
+      duration_minutes = 60,
+      user_ids = [],
+      exclude_meeting_id = null
+    } = req.body || {};
+
+    const dur = Math.max(15, Math.min(240, Number(duration_minutes) || 60));
+    const uids = [...new Set((Array.isArray(user_ids) ? user_ids : []).map(Number).filter(Boolean))];
+    const calCfg = await getHolidayCalendarConfig();
+    const buffer = Number(calCfg.meeting_buffer_minutes || 0);
+    const todayStr = getLocalDateStr();
+    const nowMins = hhmmToMins(getLocalTimeStr().substring(0, 5));
+
+    let searchDate = /^\d{4}-\d{2}-\d{2}$/.test(String(date)) ? String(date) : todayStr;
+    for (let dayOffset = 0; dayOffset < 10; dayOffset++) {
+      const checkDate = dayOffset === 0 ? searchDate : addDaysToDateStr(searchDate, dayOffset);
+      if (getOffDayInfo(checkDate, calCfg).isOff) continue;
+
+      const startHourMin = (checkDate === todayStr) ? Math.max(9 * 60, Math.ceil(nowMins / 30) * 30) : 9 * 60;
+      const endOfDayMin = 19 * 60; // 7:00 PM UAE
+
+      for (let slotStart = startHourMin; slotStart + dur <= endOfDayMin; slotStart += 30) {
+        const sStr = minsToHhmm(slotStart);
+        const eStr = minsToHhmm(slotStart + dur);
+        const conflicts = await findScheduleConflicts({
+          date: checkDate,
+          startTime: sStr,
+          endTime: eStr,
+          userIds: uids,
+          excludeMeetingId: exclude_meeting_id,
+          bufferMinutes: buffer
+        });
+        if (conflicts.length === 0) {
+          return res.json({
+            error: false,
+            found: true,
+            date: checkDate,
+            start_time: sStr,
+            end_time: eStr,
+            message: `Found common free slot: ${checkDate} (${formatTime12h(sStr)} – ${formatTime12h(eStr)})`
+          });
+        }
+      }
+    }
+
+    res.json({
+      error: false,
+      found: false,
+      message: 'No common free slot found in the next 10 working days for all selected attendees.'
     });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });

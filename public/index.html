@@ -1661,6 +1661,23 @@
                     <input type="checkbox" id="cal-pause-rec-meetings" checked class="rounded text-purple-600" />
                     <span><strong>Auto-Skip Recurring Meetings</strong> on Weekly Off-Days &amp; Public Holidays</span>
                   </label>
+                  <div class="pt-2 mt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                    <label class="flex items-start gap-2 cursor-pointer">
+                      <input type="checkbox" id="cal-prevent-double-booking" class="rounded text-red-600 mt-0.5" />
+                      <span>
+                        <strong class="text-red-700 dark:text-red-400">🛡️ Prevent Double-Booking (Strict Conflict Lock)</strong>
+                        <span class="block text-[10px] text-slate-500">When ON, blocks overlapping meetings for the same person. When OFF, shows a warning badge but allows overlapping meetings.</span>
+                      </span>
+                    </label>
+                    <div class="flex items-center justify-between gap-2 pl-6">
+                      <span class="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Optional Buffer Between Meetings</span>
+                      <select id="cal-meeting-buffer" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-[11px] font-semibold">
+                        <option value="0">No Buffer (0 min)</option>
+                        <option value="10">10 min gap</option>
+                        <option value="15">15 min gap</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -2490,6 +2507,7 @@
                     <button type="button" onclick="setMeetingTimePreset('10:00', '11:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">10–11 AM</button>
                     <button type="button" onclick="setMeetingTimePreset('14:00', '15:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">2–3 PM</button>
                     <button type="button" onclick="setMeetingTimePreset('16:00', '17:00')" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-200 dark:border-slate-600 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition">4–5 PM</button>
+                    <button type="button" id="mt-suggest-slot-btn" onclick="suggestCommonFreeMeetingSlot()" class="px-2.5 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold shadow-2xs transition">✨ Suggest Free Slot</button>
                   </div>
                 </div>
 
@@ -2513,6 +2531,7 @@
                 </div>
 
                 <div id="meeting-holiday-warning" class="hidden p-2.5 rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-300 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-[11px] font-semibold"></div>
+                <div id="meeting-conflict-banner" class="hidden p-2.5 rounded-lg border text-[11px] space-y-1.5"></div>
 
                 <!-- Live Next Upcoming Recurring Slots Preview -->
                 <div id="mt-next-slot-preview-box" class="hidden p-2.5 rounded-lg bg-white/95 dark:bg-slate-800 border border-emerald-300 dark:border-slate-600 text-[11px] space-y-1">
