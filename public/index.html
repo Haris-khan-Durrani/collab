@@ -258,8 +258,8 @@
 
           <button data-tab="email-settings" id="nav-btn-email-settings" data-strict-admin="true" class="nav-tab perm-gated-nav admin-section-item w-full flex items-center justify-between px-3 py-2.5 lg:py-2 rounded-lg text-xs font-medium transition text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60">
             <span class="flex items-center gap-2.5">
-              <i data-lucide="mail-check" class="w-4 h-4"></i>
-              <span>Email Settings (SMTP)</span>
+              <i data-lucide="settings" class="w-4 h-4"></i>
+              <span>Settings</span>
             </span>
             <span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-300 font-semibold">Admin</span>
           </button>
@@ -1251,7 +1251,7 @@
                 <div>
                   <span id="ai-brief-empty-msg">No AI Monthly Brief compiled for this month yet. Use the <strong>✨ Compile AI Monthly Brief</strong> button above (supports FREE $0 OpenRouter models).</span>
                 </div>
-                <button type="button" id="ai-brief-setup-link" onclick="switchTab('email-settings')" class="hidden px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold">
+                <button type="button" id="ai-brief-setup-link" onclick="switchTab('email-settings'); switchSettingsSubtab('ai');" class="hidden px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold">
                   ⚙ Configure OpenRouter AI in Settings
                 </button>
               </div>
@@ -2025,10 +2025,49 @@
         </section>
 
         <!-- =====================================================
-             TAB 11: EMAIL SETTINGS (SMTP) — ADMIN & SUPER ADMIN ONLY
+             TAB 11: SETTINGS (TABBED) — ADMIN & SUPER ADMIN ONLY
         ====================================================== -->
-        <section id="tab-email-settings" class="tab-panel hidden space-y-6">
-          <div class="max-w-3xl bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+        <section id="tab-email-settings" class="tab-panel hidden space-y-5">
+          <!-- Settings Header & Sub-Tab Navigation Bar -->
+          <div class="max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+            <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>⚙️ Settings</span>
+                </h2>
+                <p class="text-xs text-slate-500 mt-0.5">
+                  Configure Email (SMTP), WhatsApp (OpenWA), Google Calendar Sync, and OpenRouter AI MoM Compiler from one unified panel.
+                </p>
+              </div>
+              <span class="px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[11px] font-semibold">Super Admin &amp; Admin Only</span>
+            </div>
+
+            <div class="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-900/60 flex flex-wrap items-center gap-2" role="tablist">
+              <button type="button" id="settings-tab-btn-smtp" onclick="switchSettingsSubtab('smtp')"
+                class="settings-subtab-btn px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition bg-blue-600 text-white shadow-sm">
+                <span>📧 Email (SMTP)</span>
+                <span id="settings-dot-smtp" class="w-2 h-2 rounded-full bg-white/70"></span>
+              </button>
+              <button type="button" id="settings-tab-btn-whatsapp" onclick="switchSettingsSubtab('whatsapp')"
+                class="settings-subtab-btn px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">
+                <span>💬 WhatsApp (OpenWA)</span>
+                <span id="settings-dot-whatsapp" class="w-2 h-2 rounded-full bg-slate-300"></span>
+              </button>
+              <button type="button" id="settings-tab-btn-gcal" onclick="switchSettingsSubtab('gcal')"
+                class="settings-subtab-btn px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">
+                <span>📅 Google Calendar</span>
+                <span id="settings-dot-gcal" class="w-2 h-2 rounded-full bg-slate-300"></span>
+              </button>
+              <button type="button" id="settings-tab-btn-ai" onclick="switchSettingsSubtab('ai')"
+                class="settings-subtab-btn px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">
+                <span>🤖 AI MoM Compiler</span>
+                <span id="settings-dot-ai" class="w-2 h-2 rounded-full bg-slate-300"></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- PANEL 1: EMAIL (SMTP) -->
+          <div id="settings-panel-smtp" class="settings-subpanel max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
             <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/60 flex items-center justify-between">
               <div>
                 <h3 class="text-sm font-bold text-slate-900 dark:text-white">SMTP Email Settings (Super Admin & Admin Only)</h3>
@@ -2099,8 +2138,8 @@
             </form>
           </div>
 
-          <!-- OPENWA WHATSAPP NOTIFICATIONS SETTINGS (Super Admin & Admin Only) -->
-          <div class="max-w-3xl bg-white dark:bg-slate-800 rounded-xl border border-emerald-200 dark:border-emerald-900/60 shadow-sm overflow-hidden">
+          <!-- PANEL 2: OPENWA WHATSAPP NOTIFICATIONS SETTINGS (Super Admin & Admin Only) -->
+          <div id="settings-panel-whatsapp" class="settings-subpanel hidden max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-emerald-200 dark:border-emerald-900/60 shadow-sm overflow-hidden">
             <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-emerald-50/60 dark:bg-emerald-950/20 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2240,8 +2279,8 @@
             </form>
           </div>
 
-          <!-- GOOGLE CALENDAR API & SHARED TEAM CALENDAR SETTINGS (Super Admin & Admin Only) -->
-          <div class="max-w-3xl bg-white dark:bg-slate-800 rounded-xl border border-blue-200 dark:border-blue-900/60 shadow-sm overflow-hidden">
+          <!-- PANEL 3: GOOGLE CALENDAR API & SHARED TEAM CALENDAR SETTINGS (Super Admin & Admin Only) -->
+          <div id="settings-panel-gcal" class="settings-subpanel hidden max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-blue-200 dark:border-blue-900/60 shadow-sm overflow-hidden">
             <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-blue-50/60 dark:bg-blue-950/20 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2314,8 +2353,8 @@
             </form>
           </div>
 
-          <!-- AI MoM COMPILER SETTINGS (OPENROUTER — FREE & CUSTOM MODELS) -->
-          <div class="max-w-3xl bg-white dark:bg-slate-800 rounded-xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm overflow-hidden">
+          <!-- PANEL 4: AI MoM COMPILER SETTINGS (OPENROUTER — FREE & CUSTOM MODELS) -->
+          <div id="settings-panel-ai" class="settings-subpanel hidden max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm overflow-hidden">
             <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-indigo-50/60 dark:bg-indigo-950/20 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">

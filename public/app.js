@@ -4850,7 +4850,7 @@ window.switchTab = function(tabName) {
     clients: 'Clients Directory',
     workspaces: 'Workspaces',
     cron: 'Automated Cron Scheduler & Email Engine',
-    'email-settings': 'SMTP, WhatsApp & Google Calendar Settings',
+    'email-settings': 'Settings',
     settings: 'Company Calendar, Statuses, Priorities, Tags & Roles',
     activity: 'System Audit Log & Leave Approvals'
   };
@@ -5824,9 +5824,43 @@ window.loadEmailSettings = async function() {
         }
       }
     }
+
+    // Update live status dots on the Settings sub-tabs
+    const setDot = (id, active) => {
+      const dot = document.getElementById(id);
+      if (!dot) return;
+      dot.className = active
+        ? 'w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-emerald-400/30'
+        : 'w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600';
+    };
+    setDot('settings-dot-smtp', Boolean(es.smtp_host && es.email));
+    setDot('settings-dot-whatsapp', Boolean(waRes?.whatsappSettings?.enabled));
+    setDot('settings-dot-gcal', Boolean(gcalRes?.googleCalendarSettings?.connected));
+    setDot('settings-dot-ai', Boolean(aiRes?.aiSettings?.enabled && aiRes?.aiSettings?.has_api_key));
   } catch (err) {
     showToast(err.message, 'error');
   }
+};
+
+window.switchSettingsSubtab = function(subtab) {
+  const valid = ['smtp', 'whatsapp', 'gcal', 'ai'];
+  const target = valid.includes(subtab) ? subtab : 'smtp';
+  const activeColors = {
+    smtp: 'bg-blue-600 text-white shadow-sm border border-blue-600',
+    whatsapp: 'bg-emerald-600 text-white shadow-sm border border-emerald-600',
+    gcal: 'bg-blue-600 text-white shadow-sm border border-blue-600',
+    ai: 'bg-indigo-600 text-white shadow-sm border border-indigo-600'
+  };
+  const inactiveCls = 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700';
+
+  valid.forEach(k => {
+    const panel = document.getElementById(`settings-panel-${k}`);
+    if (panel) panel.classList.toggle('hidden', k !== target);
+    const btn = document.getElementById(`settings-tab-btn-${k}`);
+    if (btn) {
+      btn.className = `settings-subtab-btn px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition ${k === target ? activeColors[k] : inactiveCls}`;
+    }
+  });
 };
 
 // ============================================================================
