@@ -2355,90 +2355,202 @@
 
           <!-- PANEL 4: AI MoM COMPILER SETTINGS (OPENROUTER — FREE & CUSTOM MODELS) -->
           <div id="settings-panel-ai" class="settings-subpanel hidden max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm overflow-hidden">
+            <!-- Header -->
             <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-indigo-50/60 dark:bg-indigo-950/20 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>🤖 AI MoM Compiler — OpenRouter API</span>
-                  <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">FREE $0 Models Supported</span>
+                  <span>🤖 AI Monthly MoM Compiler</span>
+                  <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">FREE $0 Models Included</span>
                 </h3>
                 <p class="text-xs text-slate-500 mt-0.5">
-                  Compile whole-month Executive MoM Briefs (Discussions, Completed Work, Pending Gaps &amp; Improvements) using OpenRouter. Pre-loaded with FREE models to avoid billing, plus custom model support.
+                  Automatically summarizes an entire month of meetings &amp; tasks into a CEO Executive Brief (Discussions, Completed Work, Gaps &amp; Improvements).
                 </p>
               </div>
               <span id="ai-status-pill" class="px-2.5 py-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">Not Configured</span>
             </div>
 
-            <form id="ai-settings-form" class="p-6 space-y-4 text-xs">
-              <div class="flex flex-wrap gap-5 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-800 dark:text-slate-200">
-                  <input type="checkbox" id="ai-enabled" class="rounded text-indigo-600" />
-                  <span>Enable AI Monthly MoM Compiler</span>
-                </label>
-                <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-800 dark:text-slate-200">
-                  <input type="checkbox" id="ai-auto-fallback" checked class="rounded text-indigo-600" />
-                  <span>Auto-Fallback to Next FREE Model if Rate-Limited (429/503)</span>
-                </label>
+            <form id="ai-settings-form" autocomplete="off" class="p-6 space-y-5 text-xs">
+              <!-- BUILT-IN 3-STEP QUICK START GUIDE -->
+              <div class="p-4 rounded-xl bg-gradient-to-br from-indigo-50/80 to-blue-50/50 dark:from-indigo-950/30 dark:to-slate-900 border border-indigo-200/80 dark:border-indigo-900/60 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="font-bold text-indigo-950 dark:text-indigo-200 text-xs flex items-center gap-1.5">
+                    <span>📖 Quick Setup Guide (Takes 1 Minute — $0 Cost)</span>
+                  </div>
+                  <a href="https://openrouter.ai/keys" target="_blank" rel="noopener"
+                    class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold shadow-xs">
+                    🔑 Get Free OpenRouter Key ↗
+                  </a>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  <div class="p-3 rounded-lg bg-white/90 dark:bg-slate-800/90 border border-indigo-100 dark:border-slate-700">
+                    <div class="font-bold text-indigo-700 dark:text-indigo-300 mb-0.5">1. Create a Free Key</div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Sign in free at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" class="text-indigo-600 underline font-semibold">openrouter.ai/keys</a> → click <strong>Create Key</strong> → copy the key starting with <code class="font-mono text-[10px] bg-slate-100 dark:bg-slate-900 px-1 rounded">sk-or-v1-...</code> (no credit card needed).
+                    </p>
+                  </div>
+                  <div class="p-3 rounded-lg bg-white/90 dark:bg-slate-800/90 border border-indigo-100 dark:border-slate-700">
+                    <div class="font-bold text-indigo-700 dark:text-indigo-300 mb-0.5">2. Paste Key &amp; Pick FREE Model</div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Paste your key in <strong>Step 1</strong> below, pick any green <strong>FREE ($0)</strong> model card in <strong>Step 2</strong>, and click <strong>Save AI Settings</strong>.
+                    </p>
+                  </div>
+                  <div class="p-3 rounded-lg bg-white/90 dark:bg-slate-800/90 border border-indigo-100 dark:border-slate-700">
+                    <div class="font-bold text-indigo-700 dark:text-indigo-300 mb-0.5">3. Test &amp; Compile Monthly MoM</div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Click <strong>🧪 Test AI Connection</strong> below, then open <strong>Meetings &amp; Agendas → End-of-Month Report</strong> and click <strong>✨ Compile AI Monthly Brief</strong>.
+                    </p>
+                  </div>
+                </div>
+
+                <!-- Collapsible FAQ / Detailed Docs -->
+                <details class="text-[11px] text-slate-600 dark:text-slate-300 pt-1">
+                  <summary class="cursor-pointer font-semibold text-indigo-700 dark:text-indigo-300 hover:underline select-none">
+                    📘 Read FAQ: Will I be charged? How do Free vs Paid models work?
+                  </summary>
+                  <div class="mt-2.5 p-3 rounded-lg bg-white dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 space-y-2 leading-relaxed">
+                    <div><strong>• Will OpenRouter charge my card?</strong> No! Models with the green <strong>FREE ($0)</strong> badge cost $0.00. Paid/Low-Cost models only run if you manually add credits to your OpenRouter account.</div>
+                    <div><strong>• What if a Free model is busy or rate-limited?</strong> Keep <strong>Auto-Switch to Backup Free Model</strong> enabled — the system automatically tries the next free model so your monthly brief always succeeds.</div>
+                    <div><strong>• Can I add other AI models later?</strong> Yes! Open the <strong>➕ Add More AI Models</strong> section below. You can browse all $0 models at <a href="https://openrouter.ai/models?max_price=0" target="_blank" rel="noopener" class="text-indigo-600 underline">openrouter.ai/models?max_price=0</a> and paste any model ID.</div>
+                    <div><strong>• What data is sent to the AI?</strong> Only the selected month's meeting titles, MoM notes (highlights, discussions, decisions), and task titles/statuses — never passwords or API keys.</div>
+                  </div>
+                </details>
               </div>
 
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <!-- STEP 1: ENABLE & API KEY -->
+              <div class="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 space-y-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="font-bold text-slate-900 dark:text-white text-xs">Step 1 — Turn On &amp; Paste Your OpenRouter API Key</div>
+                  <label class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-800 cursor-pointer font-bold text-indigo-700 dark:text-indigo-300">
+                    <input type="checkbox" id="ai-enabled" class="rounded text-indigo-600 w-4 h-4" />
+                    <span>Enable AI Monthly MoM Compiler</span>
+                  </label>
+                </div>
+
                 <div>
                   <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">OpenRouter API Key *</label>
-                  <input type="password" id="ai-api-key" placeholder="sk-or-v1-... (leave unchanged to keep saved)"
-                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
-                  <p class="text-[10px] text-slate-400 mt-1">Get a free key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" class="text-indigo-600 underline">openrouter.ai/keys</a>. Stored securely in database.</p>
-                </div>
-                <div>
-                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">OpenRouter Endpoint URL</label>
-                  <input type="text" id="ai-base-url" value="https://openrouter.ai/api/v1/chat/completions"
-                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
-                </div>
-              </div>
-
-              <div>
-                <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Default AI Model (Free models have $0 cost)</label>
-                <select id="ai-model-select"
-                  class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold text-slate-800 dark:text-white">
-                </select>
-              </div>
-
-              <!-- Add Custom AI Models -->
-              <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-3">
-                <div>
-                  <div class="font-bold text-slate-800 dark:text-slate-200">➕ Add More AI Models (Free or Paid OpenRouter IDs)</div>
-                  <p class="text-[11px] text-slate-500">Add any OpenRouter model slug (e.g. <code class="font-mono text-indigo-600">nvidia/llama-3.1-nemotron-70b-instruct:free</code> or <code class="font-mono text-indigo-600">google/gemini-2.5-pro</code>).</p>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                  <div class="sm:col-span-5">
-                    <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">OpenRouter Model ID *</label>
-                    <input type="text" id="ai-custom-model-id" placeholder="provider/model-name:free"
-                      class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-mono text-xs" />
-                  </div>
-                  <div class="sm:col-span-4">
-                    <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Display Name</label>
-                    <input type="text" id="ai-custom-model-label" placeholder="e.g. Nemotron 70B (Free)"
-                      class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-xs" />
-                  </div>
-                  <div class="sm:col-span-3 flex items-center justify-between gap-2">
-                    <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-700 dark:text-emerald-400">
-                      <input type="checkbox" id="ai-custom-model-free" checked class="rounded text-emerald-600" />
-                      <span>Free ($0)</span>
-                    </label>
-                    <button type="button" onclick="addCustomAiModel()"
-                      class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold whitespace-nowrap">
-                      + Add
+                  <div class="flex items-center gap-2">
+                    <input type="password" id="ai-api-key" name="openrouter_api_key_field" autocomplete="new-password"
+                      placeholder="Paste key starting with sk-or-v1-... (leave unchanged to keep saved)"
+                      class="flex-1 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                    <button type="button" onclick="toggleAiKeyVisibility()" id="btn-toggle-ai-key"
+                      class="px-3 py-2 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 font-semibold whitespace-nowrap">
+                      👁 Show
                     </button>
                   </div>
+                  <p class="text-[11px] text-slate-500 mt-1">Stored securely in your MySQL database and masked after saving.</p>
                 </div>
-                <div id="ai-custom-models-list" class="space-y-1.5"></div>
               </div>
 
+              <!-- STEP 2: VISUAL MODEL PICKER CARDS -->
+              <div class="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div class="font-bold text-slate-900 dark:text-white text-xs">Step 2 — Choose Your Default AI Model</div>
+                    <p class="text-[11px] text-slate-500">Click any card below to select it. Green cards are <strong>100% FREE ($0 billing)</strong>.</p>
+                  </div>
+                  <select id="ai-model-select" onchange="syncAiModelCardSelection()"
+                    class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold text-[11px] text-slate-800 dark:text-white max-w-[240px]">
+                  </select>
+                </div>
+
+                <!-- Interactive Model Cards Grid (Rendered by JS) -->
+                <div id="ai-model-cards-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+
+                <!-- Auto-Backup Toggle -->
+                <label class="flex items-start gap-2.5 p-3 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 cursor-pointer">
+                  <input type="checkbox" id="ai-auto-fallback" checked class="rounded text-emerald-600 mt-0.5 w-4 h-4" />
+                  <div>
+                    <span class="font-bold text-emerald-900 dark:text-emerald-200">🛡 Auto-Switch to Backup Free Model (Recommended)</span>
+                    <div class="text-[11px] text-slate-600 dark:text-slate-400">If your selected free model is temporarily busy or rate-limited, automatically try the next free model so your monthly brief still compiles smoothly.</div>
+                  </div>
+                </label>
+              </div>
+
+              <!-- OPTIONAL: ADD CUSTOM AI MODELS (COLLAPSIBLE) -->
+              <details id="ai-custom-models-drawer" class="rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 overflow-hidden">
+                <summary class="px-4 py-3 cursor-pointer font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between hover:bg-slate-100/70 dark:hover:bg-slate-800/60 select-none">
+                  <span>➕ Optional: Add More AI Models (Any Free or Paid OpenRouter Model)</span>
+                  <span class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">Expand / Collapse ▾</span>
+                </summary>
+                <div class="p-4 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>Paste any model ID from OpenRouter (models ending in <code class="font-mono text-emerald-700 font-bold">:free</code> have $0 cost).</span>
+                    <a href="https://openrouter.ai/models?max_price=0" target="_blank" rel="noopener" class="text-indigo-600 hover:underline font-semibold">
+                      Browse Free OpenRouter Models ↗
+                    </a>
+                  </div>
+
+                  <!-- Quick-Fill Example Chips -->
+                  <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span class="font-bold text-slate-400 uppercase">Quick Examples:</span>
+                    <button type="button" onclick="prefillCustomAiModel('nvidia/llama-3.1-nemotron-70b-instruct:free', 'Nemotron 70B (Free)', true)"
+                      class="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 font-semibold">
+                      + Nemotron 70B (Free)
+                    </button>
+                    <button type="button" onclick="prefillCustomAiModel('google/gemma-3-27b-it:free', 'Gemma 3 27B (Free)', true)"
+                      class="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 font-semibold">
+                      + Gemma 3 27B (Free)
+                    </button>
+                    <button type="button" onclick="prefillCustomAiModel('google/gemini-2.5-pro', 'Gemini 2.5 Pro (Paid)', false)"
+                      class="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 font-semibold">
+                      + Gemini 2.5 Pro (Paid)
+                    </button>
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div class="sm:col-span-5">
+                      <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">OpenRouter Model ID *</label>
+                      <input type="text" id="ai-custom-model-id" name="custom_ai_model_slug" autocomplete="off" spellcheck="false"
+                        placeholder="provider/model-name:free"
+                        class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-mono text-xs" />
+                    </div>
+                    <div class="sm:col-span-4">
+                      <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Friendly Name</label>
+                      <input type="text" id="ai-custom-model-label" name="custom_ai_model_name" autocomplete="off"
+                        placeholder="e.g. Nemotron 70B (Free)"
+                        class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-xs" />
+                    </div>
+                    <div class="sm:col-span-3 flex items-center justify-between gap-2">
+                      <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-700 dark:text-emerald-400">
+                        <input type="checkbox" id="ai-custom-model-free" checked class="rounded text-emerald-600" />
+                        <span>Free ($0)</span>
+                      </label>
+                      <button type="button" onclick="addCustomAiModel()"
+                        class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold whitespace-nowrap">
+                        + Add
+                      </button>
+                    </div>
+                  </div>
+                  <div id="ai-custom-models-list" class="space-y-1.5"></div>
+                </div>
+              </details>
+
+              <!-- OPTIONAL: ADVANCED ENDPOINT URL (COLLAPSIBLE) -->
+              <details class="rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 overflow-hidden">
+                <summary class="px-4 py-2.5 cursor-pointer font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between hover:bg-slate-100/70 dark:hover:bg-slate-800/60 select-none text-[11px]">
+                  <span>⚙️ Advanced: Custom API Endpoint URL (Leave default for OpenRouter)</span>
+                  <span class="text-slate-400">Expand ▾</span>
+                </summary>
+                <div class="p-4 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300">OpenAI-Compatible Chat Completions URL</label>
+                  <input type="text" id="ai-base-url" name="ai_endpoint_url" autocomplete="off" value="https://openrouter.ai/api/v1/chat/completions"
+                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                  <p class="text-[11px] text-slate-500">Keep <code class="font-mono">https://openrouter.ai/api/v1/chat/completions</code> for OpenRouter. Power users can also point this to Groq, Together, or local Ollama.</p>
+                </div>
+              </details>
+
+              <!-- INLINE LIVE TEST RESULT BANNER -->
+              <div id="ai-test-result" class="hidden p-3 rounded-lg border text-xs font-medium"></div>
+
+              <!-- FOOTER ACTIONS -->
               <div class="pt-4 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
                 <button type="button" id="btn-test-ai" onclick="testOpenRouterAi()"
-                  class="px-3.5 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold">
-                  🧪 Test AI Connection
+                  class="px-4 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold">
+                  🧪 Save &amp; Test Connection
                 </button>
                 <button type="submit" class="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-sm">
-                  Save AI Settings
+                  💾 Save AI Settings
                 </button>
               </div>
             </form>

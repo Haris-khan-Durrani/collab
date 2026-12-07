@@ -5808,7 +5808,11 @@ window.loadEmailSettings = async function() {
       if (urlEl) urlEl.value = ai.base_url || 'https://openrouter.ai/api/v1/chat/completions';
 
       renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], ai.selected_model);
+      renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], ai.selected_model);
       renderAiCustomModelsList();
+      // Guard against browser password-manager autofill populating the custom model input
+      const cmIdEl = document.getElementById('ai-custom-model-id');
+      if (cmIdEl && cmIdEl.value && cmIdEl.value.includes('@')) cmIdEl.value = '';
 
       const aiPill = document.getElementById('ai-status-pill');
       if (aiPill) {
@@ -5869,6 +5873,84 @@ window.switchSettingsSubtab = function(subtab) {
 let aiDefaultModelsCache = [];
 let aiCustomModelsDraft = [];
 let lastCompiledAiBrief = null;
+
+const AI_MODEL_HINTS = {
+  'google/gemini-2.0-flash-exp:free': 'Recommended • Fastest & crispest monthly executive briefs',
+  'meta-llama/llama-3.3-70b-instruct:free': 'Strong executive writing & deep context analysis',
+  'deepseek/deepseek-chat-v3-0324:free': 'Great reasoning for execution gaps & improvements',
+  'qwen/qwen-2.5-72b-instruct:free': 'Clean structured bullet-point summaries',
+  'mistralai/mistral-small-3.1-24b-instruct:free': 'Fast & reliable lightweight backup model',
+  'google/gemini-2.5-flash': 'Ultra-fast paid model (very low cost per brief)',
+  'openai/gpt-4o-mini': 'Balanced OpenAI model (requires OpenRouter credits)',
+  'anthropic/claude-3.5-haiku': 'Polished executive tone (requires OpenRouter credits)'
+};
+
+function renderAiModelCards(models, selectedId) {
+  const grid = document.getElementById('ai-model-cards-grid');
+  if (!grid) return;
+  const list = Array.isArray(models) ? models : [];
+  const uniqueMap = new Map();
+  list.forEach(m => { if (m && m.id && !uniqueMap.has(m.id)) uniqueMap.set(m.id, m); });
+  const all = Array.from(uniqueMap.values());
+  const activeId = selectedId || document.getElementById('ai-model-select')?.value || (all[0]?.id || '');
+
+  grid.innerHTML = all.map(m => {
+    const isFree = Boolean(m.free) || String(m.id).includes(':free');
+    const isSelected = m.id === activeId;
+    const hint = AI_MODEL_HINTS[m.id] || (isFree ? 'Custom FREE ($0) OpenRouter model' : 'Custom OpenRouter model');
+    const cardCls = isSelected
+      ? (isFree
+          ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-2 border-emerald-500 shadow-sm'
+          : 'bg-indigo-50/90 dark:bg-indigo-950/40 border-2 border-indigo-500 shadow-sm')
+      : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-300';
+    return `
+      <button type="button" onclick="selectAiModelCard('${escapeHtml(m.id).replace(/'/g, "\\'")}')"
+        class="text-left p-3 rounded-xl transition ${cardCls}">
+        <div class="flex items-center justify-between gap-1.5 mb-1">
+          <span class="font-bold text-slate-900 dark:text-white text-[11px] truncate">${escapeHtml(m.label || m.id)}</span>
+          <span class="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${isFree ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-700'}">
+            ${isFree ? 'FREE $0' : 'PAID'}
+          </span>
+        </div>
+        <div class="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">${escapeHtml(hint)}</div>
+        ${isSelected ? `<div class="mt-1.5 text-[10px] font-bold ${isFree ? 'text-emerald-700 dark:text-emerald-300' : 'text-indigo-700 dark:text-indigo-300'}">✓ Selected</div>` : ''}
+      </button>
+    `;
+  }).join('');
+}
+
+window.selectAiModelCard = function(modelId) {
+  const sel = document.getElementById('ai-model-select');
+  if (sel) sel.value = modelId;
+  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], modelId);
+};
+
+window.syncAiModelCardSelection = function() {
+  const sel = document.getElementById('ai-model-select');
+  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], sel?.value || '');
+};
+
+window.toggleAiKeyVisibility = function() {
+  const inp = document.getElementById('ai-api-key');
+  const btn = document.getElementById('btn-toggle-ai-key');
+  if (!inp) return;
+  if (inp.type === 'password') {
+    inp.type = 'text';
+    if (btn) btn.textContent = '🙈 Hide';
+  } else {
+    inp.type = 'password';
+    if (btn) btn.textContent = '👁 Show';
+  }
+};
+
+window.prefillCustomAiModel = function(id, label, isFree) {
+  const idEl = document.getElementById('ai-custom-model-id');
+  const labelEl = document.getElementById('ai-custom-model-label');
+  const freeEl = document.getElementById('ai-custom-model-free');
+  if (idEl) idEl.value = id;
+  if (labelEl) labelEl.value = label;
+  if (freeEl) freeEl.checked = Boolean(isFree);
+};
 
 function renderAiModelSelect(selectId, models, selectedId) {
   const sel = document.getElementById(selectId);
@@ -5944,6 +6026,7 @@ window.addCustomAiModel = function() {
   if (idEl) idEl.value = '';
   if (labelEl) labelEl.value = '';
   renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], id);
+  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], id);
   renderAiCustomModelsList();
   showToast(`Added "${label}". Click "Save AI Settings" to persist.`);
 };
@@ -5952,21 +6035,52 @@ window.removeCustomAiModel = function(idx) {
   aiCustomModelsDraft.splice(idx, 1);
   const currentSel = document.getElementById('ai-model-select')?.value || '';
   renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], currentSel);
+  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], currentSel);
   renderAiCustomModelsList();
 };
 
 window.testOpenRouterAi = async function() {
   const btn = document.getElementById('btn-test-ai');
+  const resBox = document.getElementById('ai-test-result');
   const orig = btn ? btn.innerHTML : '';
   try {
-    if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Testing OpenRouter...'; }
-    const model = document.getElementById('ai-model-select')?.value || '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Saving & Testing OpenRouter...'; }
+    if (resBox) {
+      resBox.className = 'p-3 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-800 text-xs font-medium';
+      resBox.textContent = '⏳ Saving your settings and pinging OpenRouter AI...';
+      resBox.classList.remove('hidden');
+    }
+
+    // Save current form values first so testing works in 1 click without needing to click Save separately
+    const savePayload = {
+      enabled: document.getElementById('ai-enabled').checked,
+      auto_fallback_free: document.getElementById('ai-auto-fallback').checked,
+      api_key: document.getElementById('ai-api-key').value.trim(),
+      base_url: document.getElementById('ai-base-url').value.trim() || 'https://openrouter.ai/api/v1/chat/completions',
+      selected_model: document.getElementById('ai-model-select').value,
+      custom_models: aiCustomModelsDraft
+    };
+    await apiFetch('/api/ai-settings', {
+      method: 'PUT',
+      body: JSON.stringify(savePayload)
+    });
+
+    const model = savePayload.selected_model || '';
     const res = await apiFetch('/api/ai-settings/test', {
       method: 'POST',
       body: JSON.stringify({ model })
     });
+    if (resBox) {
+      resBox.className = 'p-3 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold';
+      resBox.textContent = `✅ ${res.message || 'OpenRouter AI connected successfully! You can now compile Monthly MoM Briefs.'}`;
+    }
     showToast(res.message || 'OpenRouter AI connected!');
+    await loadEmailSettings();
   } catch (err) {
+    if (resBox) {
+      resBox.className = 'p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold';
+      resBox.textContent = `❌ ${err.message}`;
+    }
     showToast(err.message, 'error');
   } finally {
     if (btn) { btn.disabled = false; btn.innerHTML = orig; }
