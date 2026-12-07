@@ -7693,6 +7693,136 @@ Return STRICT valid JSON only (no markdown code fences) with this exact schema:
   }
 });
 
+// Interactive Multi-Turn AI Q&A Conversation about the Whole Month's Meetings, MoMs, Attendance & Tasks
+app.post('/api/meetings/monthly-report/ai-chat', authMiddleware, async (req, res) => {
+  try {
+    const month = (req.body?.month && /^\d{4}-\d{2}$/.test(req.body.month))
+      ? req.body.month
+      : getLocalDateStr().substring(0, 7);
+    const workspaceId = (req.body?.workspace_id && req.body.workspace_id !== 'all') ? Number(req.body.workspace_id) : null;
+    const modelOverride = req.body?.model || null;
+    const question = String(req.body?.question || '').trim();
+    if (!question) {
+      return res.status(400).json({ error: true, message: 'Please enter a question to ask the AI.' });
+    }
+
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const safeHistory = rawHistory
+      .filter(h => h && (h.role === 'user' || h.role === 'assistant') && String(h.content || '').trim())
+      .slice(-10)
+      .map(h => ({ role: h.role, content: String(h.content).trim().slice(0, 2000) }));
+
+    const heldWsIds = await getHeldWorkspaceIds();
+    let mWhere = 'WHERE DATE_FORMAT(m.start_date_time, "%Y-%m") = ?';
+    const mParams = [month];
+    if (heldWsIds.length) mWhere += ` AND m.workspace_id NOT IN (${heldWsIds.join(',')})`;
+    if (workspaceId) { mWhere += ' AND m.workspace_id = ?'; mParams.push(workspaceId); }
+
+    const [meetings] = await pool.query(`
+      SELECT m.id, m.title, m.start_date_time, m.end_date_time, w.title AS workspace_title
+      FROM meetings m
+      LEFT JOIN workspaces w ON w.id = m.workspace_id
+      ${mWhere}
+      ORDER BY m.start_date_time ASC
+    `, mParams);
+
+    const meetingIds = meetings.map(m => m.id);
+    const attendeesByMeeting = {};
+    if (meetingIds.length) {
+      const [mUsers] = await pool.query(`
+        SELECT mu.meeting_id, mu.user_id, CONCAT(u.first_name, ' ', COALESCE(u.last_name, '')) AS full_name
+        FROM meeting_user mu
+        JOIN users u ON u.id = mu.user_id
+        WHERE mu.meeting_id IN (${meetingIds.map(() => '?').join(',')})
+      `, meetingIds);
+      mUsers.forEach(r => {
+        if (!attendeesByMeeting[r.meeting_id]) attendeesByMeeting[r.meeting_id] = [];
+        attendeesByMeeting[r.meeting_id].push({ id: r.user_id, name: String(r.full_name || '').trim() });
+      });
+    }
+
+    const govStore = await getMeetingGovernanceStore();
+
+    let tWhere = 'WHERE (DATE_FORMAT(t.due_date, "%Y-%m") = ? OR DATE_FORMAT(t.updated_at, "%Y-%m") = ?)';
+    const tParams = [month, month];
+    if (heldWsIds.length) tWhere += ` AND t.workspace_id NOT IN (${heldWsIds.join(',')})`;
+    if (workspaceId) { tWhere += ' AND t.workspace_id = ?'; tParams.push(workspaceId); }
+
+    const [monthTasks] = await pool.query(`
+      SELECT t.id, t.title, t.due_date, t.completion_percentage, p.title AS project_title, s.title AS status_title
+      FROM tasks t
+      LEFT JOIN projects p ON p.id = t.project_id
+      LEFT JOIN statuses s ON s.id = t.status_id
+      ${tWhere}
+      ORDER BY t.updated_at DESC
+      LIMIT 80
+    `, tParams);
+
+    const completedTasks = monthTasks.filter(t => String(t.status_title || '').toLowerCase().includes('complete') || Number(t.completion_percentage) >= 100);
+    const pendingTasks = monthTasks.filter(t => !completedTasks.includes(t));
+
+    const meetingLines = meetings.map((m, i) => {
+      const rec = govStore.records[m.id] || {};
+      const attMap = rec.attendance || {};
+      const attendees = (attendeesByMeeting[m.id] || []).map(u => `${u.name} (${attMap[u.id] || 'invited'})`);
+      const guests = (rec.guests || []).map(g => `${g.name} [Guest: ${g.status || 'invited'}]`);
+      const people = [...attendees, ...guests].join(', ') || 'None listed';
+      return `${i + 1}. [${String(m.start_date_time).substring(0, 10)}] ${m.title} (${m.workspace_title || 'General'}, ${rec.status || 'scheduled'})
+   - Participants & Attendance: ${people}
+   - Highlights: ${rec.mom_highlights || 'None recorded'}
+   - Discussion: ${rec.mom_discussion || 'None recorded'}
+   - Decisions/Actions: ${rec.mom_decisions || 'None recorded'}`;
+    }).join('\n');
+
+    const contextBlock = `
+MONTH: ${month}
+TOTAL MEETINGS: ${meetings.length}
+MEETINGS, ATTENDANCE & MOM RECORDS:
+${meetingLines || 'No meetings recorded for this month.'}
+
+COMPLETED TASKS THIS MONTH (${completedTasks.length}):
+${completedTasks.slice(0, 30).map(t => `- ${t.title} [${t.project_title || 'General'}] (100%)`).join('\n') || 'None'}
+
+IN-PROGRESS / PENDING TASKS THIS MONTH (${pendingTasks.length}):
+${pendingTasks.slice(0, 30).map(t => `- ${t.title} [${t.project_title || 'General'}] (${t.status_title || 'Open'}, ${t.completion_percentage || 0}%, Due: ${t.due_date ? String(t.due_date).substring(0, 10) : 'No date'})`).join('\n') || 'None'}
+`.trim();
+
+    const systemPrompt = `You are an Executive Chief-of-Staff AI Assistant answering a CEO/Manager's questions about the entire month (${month}) of meetings, Minutes of Meeting (MoM), attendance, and task execution.
+
+Rules:
+- Base your answers strictly on the provided Month Context below.
+- Cite exact meeting dates, meeting titles, participant names, or task names whenever relevant.
+- If a topic was NOT discussed or recorded in the month's data, say so clearly and honestly instead of inventing details.
+- Keep responses crisp, structured (short bullet points), and actionable for management.
+
+=== MONTH DATA CONTEXT ===
+${contextBlock}
+=== END MONTH DATA CONTEXT ===`;
+
+    const baseOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const aiRes = await callOpenRouterCompletion({
+      modelOverride,
+      maxTokens: 1200,
+      referer: baseOrigin,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        ...safeHistory,
+        { role: 'user', content: question }
+      ]
+    });
+
+    res.json({
+      error: false,
+      reply: aiRes.content,
+      modelUsed: aiRes.modelUsed,
+      meetingsAnalyzed: meetings.length,
+      tasksAnalyzed: monthTasks.length
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
 // SPA Fallback
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));

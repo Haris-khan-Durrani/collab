@@ -6171,6 +6171,10 @@ window.testOpenRouterAi = async function() {
 };
 
 window.loadMonthlyAiBrief = async function(month) {
+  if (aiChatActiveMonth && aiChatActiveMonth !== month) {
+    clearMonthlyAiChat();
+  }
+  aiChatActiveMonth = month;
   try {
     const res = await apiFetch(`/api/meetings/monthly-report/ai-brief?month=${encodeURIComponent(month)}&workspace_id=${encodeURIComponent(state.selectedWorkspace)}`);
     renderAiModelSelect('mom-ai-model-select', res.models || [], res.selectedModel);
@@ -6306,6 +6310,139 @@ window.copyMonthlyAiBrief = async function() {
     showToast('AI Monthly Brief copied to clipboard!');
   } catch {
     showToast('Could not access clipboard.', 'error');
+  }
+};
+
+// Interactive Multi-Turn AI Q&A Conversation for Monthly MoM Report
+let aiChatHistory = [];
+let aiChatActiveMonth = '';
+let aiChatBusy = false;
+
+function formatAiChatText(raw) {
+  const safe = escapeHtml(String(raw || ''));
+  return safe
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
+}
+
+function renderMonthlyAiChat(showTyping = false) {
+  const box = document.getElementById('ai-chat-messages');
+  const clearBtn = document.getElementById('btn-clear-ai-chat');
+  if (!box) return;
+  const hasMsgs = aiChatHistory.length > 0 || showTyping;
+  box.classList.toggle('hidden', !hasMsgs);
+  if (clearBtn) clearBtn.classList.toggle('hidden', aiChatHistory.length === 0);
+  if (!hasMsgs) { box.innerHTML = ''; return; }
+
+  let html = aiChatHistory.map((m, idx) => {
+    if (m.role === 'user') {
+      return `
+        <div class="flex justify-end">
+          <div class="max-w-[85%] px-3.5 py-2 rounded-2xl rounded-br-sm bg-indigo-600 text-white text-xs leading-relaxed shadow-xs">
+            ${formatAiChatText(m.content)}
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="flex justify-start">
+        <div class="max-w-[90%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs leading-relaxed space-y-1.5">
+          <div>${formatAiChatText(m.content)}</div>
+          <div class="flex items-center justify-between gap-3 pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[10px] text-slate-400">
+            <span>🤖 ${escapeHtml(m.modelUsed || 'OpenRouter AI')}</span>
+            <button type="button" onclick="copyAiChatReply(${idx})" class="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold">📋 Copy</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  if (showTyping) {
+    html += `
+      <div class="flex justify-start">
+        <div class="px-3.5 py-2 rounded-2xl rounded-bl-sm bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs flex items-center gap-2">
+          <span class="inline-block w-3.5 h-3.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin"></span>
+          <span>Reviewing this month's meetings, MoMs &amp; tasks...</span>
+        </div>
+      </div>
+    `;
+  }
+
+  box.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+window.copyAiChatReply = async function(idx) {
+  const m = aiChatHistory[idx];
+  if (!m) return;
+  try {
+    await navigator.clipboard.writeText(m.content);
+    showToast('AI answer copied!');
+  } catch {
+    showToast('Could not copy answer.', 'error');
+  }
+};
+
+window.clearMonthlyAiChat = function() {
+  aiChatHistory = [];
+  renderMonthlyAiChat(false);
+};
+
+window.askQuickMonthlyAiQuestion = function(q) {
+  const inp = document.getElementById('ai-chat-input');
+  if (inp) inp.value = q;
+  sendMonthlyAiChat(null, q);
+};
+
+window.sendMonthlyAiChat = async function(e, presetQuestion = null) {
+  if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  if (aiChatBusy) return;
+  const inp = document.getElementById('ai-chat-input');
+  const btn = document.getElementById('btn-send-ai-chat');
+  const question = String(presetQuestion !== null ? presetQuestion : (inp?.value || '')).trim();
+  if (!question) return;
+
+  const monthInput = document.getElementById('mom-report-month');
+  const month = (monthInput && monthInput.value) ? monthInput.value : new Date().toISOString().substring(0, 7);
+  const model = document.getElementById('mom-ai-model-select')?.value || '';
+
+  // Capture prior turns before appending the new question
+  const priorHistory = aiChatHistory.map(m => ({ role: m.role, content: m.content }));
+  aiChatHistory.push({ role: 'user', content: question });
+  if (inp) inp.value = '';
+  aiChatBusy = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Thinking...'; }
+  renderMonthlyAiChat(true);
+
+  try {
+    const res = await apiFetch('/api/meetings/monthly-report/ai-chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        month,
+        workspace_id: state.selectedWorkspace,
+        model,
+        question,
+        history: priorHistory
+      })
+    });
+    aiChatHistory.push({
+      role: 'assistant',
+      content: res.reply || 'No response returned.',
+      modelUsed: res.modelUsed || model || 'OpenRouter AI'
+    });
+    renderMonthlyAiChat(false);
+  } catch (err) {
+    // Remove failed user bubble or show error inline
+    aiChatHistory.push({
+      role: 'assistant',
+      content: `⚠️ Error: ${err.message}`,
+      modelUsed: 'System'
+    });
+    renderMonthlyAiChat(false);
+    showToast(err.message, 'error');
+  } finally {
+    aiChatBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Ask AI ➤'; }
   }
 };
 
