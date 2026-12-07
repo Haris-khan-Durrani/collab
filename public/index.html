@@ -1163,7 +1163,15 @@
                   Consolidated board report showing <strong>Team & Individual Attendance Rates</strong>, <strong>Key Team Highlights</strong>, <strong>Discussions</strong>, and <strong>Action Decisions</strong> for higher management review.
                 </div>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <select id="mom-ai-model-select" title="Select OpenRouter AI Model (FREE models = $0 billing)"
+                  class="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-slate-800 dark:text-white max-w-[230px]">
+                  <option value="">Default AI Model</option>
+                </select>
+                <button type="button" id="btn-compile-ai-mom" onclick="compileMonthlyAiBrief()"
+                  class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5">
+                  <span>✨ Compile AI Monthly Brief</span>
+                </button>
                 <button type="button" onclick="exportMonthlyMomCSV()"
                   class="px-3.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-800 dark:text-white text-xs font-semibold">
                   ⬇ Export Monthly MoM CSV
@@ -1190,7 +1198,7 @@
               <div class="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs">
                 <span class="text-[11px] font-semibold uppercase text-slate-400">Avg Team Attendance</span>
                 <div id="rep-kpi-attendance" class="text-2xl font-bold text-emerald-600 mt-1">0%</div>
-                <span class="text-[11px] text-slate-500">Present + Late vs Invited</span>
+                <span id="rep-kpi-attendance-sub" class="text-[11px] text-slate-500">Present + Late vs Invited</span>
               </div>
               <div class="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs">
                 <span class="text-[11px] font-semibold uppercase text-slate-400">Team Highlights Logged</span>
@@ -1201,6 +1209,95 @@
                 <span class="text-[11px] font-semibold uppercase text-slate-400">Active Auto-Recurring</span>
                 <div id="rep-kpi-recurring" class="text-2xl font-bold text-purple-600 mt-1">0</div>
                 <span class="text-[11px] text-slate-500">Standing team/1-on-1 rules</span>
+              </div>
+            </div>
+
+            <!-- AI EXECUTIVE MONTHLY MoM BRIEF (OpenRouter Compiler) -->
+            <div id="mom-ai-brief-card" class="bg-white dark:bg-slate-800 rounded-xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm overflow-hidden">
+              <div class="px-5 py-3.5 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/20 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                  <span class="text-lg">🤖</span>
+                  <div>
+                    <h4 class="text-xs font-bold uppercase tracking-wider text-indigo-950 dark:text-indigo-200 flex items-center gap-2">
+                      <span>AI Executive Monthly MoM Brief</span>
+                      <span id="ai-brief-track-badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold"></span>
+                    </h4>
+                    <p id="ai-brief-meta" class="text-[11px] text-slate-500 dark:text-slate-400">
+                      Click "✨ Compile AI Monthly Brief" to generate a full-month summary of discussions, completed work, gaps, and improvements.
+                    </p>
+                  </div>
+                </div>
+                <div id="ai-brief-actions" class="hidden flex items-center gap-2">
+                  <button type="button" onclick="copyMonthlyAiBrief()"
+                    class="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold">
+                    📋 Copy Brief
+                  </button>
+                  <button type="button" onclick="compileMonthlyAiBrief()"
+                    class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">
+                    🔄 Re-Compile
+                  </button>
+                </div>
+              </div>
+
+              <!-- Loading State -->
+              <div id="ai-brief-loading" class="hidden p-8 text-center space-y-2">
+                <div class="inline-block w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
+                <p class="text-xs font-semibold text-indigo-700 dark:text-indigo-300">Analyzing whole-month MoMs, meeting discussions &amp; task execution via OpenRouter AI...</p>
+                <p class="text-[11px] text-slate-400">This typically takes 5–15 seconds depending on the selected model.</p>
+              </div>
+
+              <!-- Empty / Prompt State -->
+              <div id="ai-brief-empty" class="p-5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+                <div>
+                  <span id="ai-brief-empty-msg">No AI Monthly Brief compiled for this month yet. Use the <strong>✨ Compile AI Monthly Brief</strong> button above (supports FREE $0 OpenRouter models).</span>
+                </div>
+                <button type="button" id="ai-brief-setup-link" onclick="switchTab('email-settings')" class="hidden px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold">
+                  ⚙ Configure OpenRouter AI in Settings
+                </button>
+              </div>
+
+              <!-- Populated Executive Brief -->
+              <div id="ai-brief-content" class="hidden p-5 space-y-4">
+                <!-- Executive Summary Banner -->
+                <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-1">Executive Summary</div>
+                  <p id="ai-brief-summary" class="text-xs leading-relaxed text-slate-800 dark:text-slate-200 font-medium"></p>
+                </div>
+
+                <!-- 4-Quadrant Structured Breakdown -->
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <!-- 1. Whole-Month Discussions -->
+                  <div class="p-4 rounded-xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-900/50">
+                    <h5 class="text-xs font-bold text-blue-900 dark:text-blue-200 mb-2 flex items-center gap-1.5">
+                      <span>💬</span> <span>Whole-Month Discussions</span>
+                    </h5>
+                    <ul id="ai-brief-discussions" class="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 list-disc pl-4"></ul>
+                  </div>
+
+                  <!-- 2. What's Been Done (Executed) -->
+                  <div class="p-4 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50">
+                    <h5 class="text-xs font-bold text-emerald-900 dark:text-emerald-200 mb-2 flex items-center gap-1.5">
+                      <span>✅</span> <span>What's Been Done (Executed)</span>
+                    </h5>
+                    <ul id="ai-brief-done" class="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 list-disc pl-4"></ul>
+                  </div>
+
+                  <!-- 3. Pending & Execution Gaps -->
+                  <div class="p-4 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/50">
+                    <h5 class="text-xs font-bold text-amber-900 dark:text-amber-200 mb-2 flex items-center gap-1.5">
+                      <span>⚠️</span> <span>Pending &amp; Execution Gaps</span>
+                    </h5>
+                    <ul id="ai-brief-pending" class="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 list-disc pl-4"></ul>
+                  </div>
+
+                  <!-- 4. Improvements to Stay on Track -->
+                  <div class="p-4 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200/80 dark:border-purple-900/50">
+                    <h5 class="text-xs font-bold text-purple-900 dark:text-purple-200 mb-2 flex items-center gap-1.5">
+                      <span>🚀</span> <span>Improvements to Stay on Track</span>
+                    </h5>
+                    <ul id="ai-brief-improvements" class="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 list-disc pl-4"></ul>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2212,6 +2309,97 @@
                 </div>
                 <button type="submit" class="px-5 py-2 rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 text-white font-semibold shadow-sm">
                   Save Google Credentials
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- AI MoM COMPILER SETTINGS (OPENROUTER — FREE & CUSTOM MODELS) -->
+          <div class="max-w-3xl bg-white dark:bg-slate-800 rounded-xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm overflow-hidden">
+            <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-indigo-50/60 dark:bg-indigo-950/20 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>🤖 AI MoM Compiler — OpenRouter API</span>
+                  <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">FREE $0 Models Supported</span>
+                </h3>
+                <p class="text-xs text-slate-500 mt-0.5">
+                  Compile whole-month Executive MoM Briefs (Discussions, Completed Work, Pending Gaps &amp; Improvements) using OpenRouter. Pre-loaded with FREE models to avoid billing, plus custom model support.
+                </p>
+              </div>
+              <span id="ai-status-pill" class="px-2.5 py-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">Not Configured</span>
+            </div>
+
+            <form id="ai-settings-form" class="p-6 space-y-4 text-xs">
+              <div class="flex flex-wrap gap-5 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-800 dark:text-slate-200">
+                  <input type="checkbox" id="ai-enabled" class="rounded text-indigo-600" />
+                  <span>Enable AI Monthly MoM Compiler</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-800 dark:text-slate-200">
+                  <input type="checkbox" id="ai-auto-fallback" checked class="rounded text-indigo-600" />
+                  <span>Auto-Fallback to Next FREE Model if Rate-Limited (429/503)</span>
+                </label>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">OpenRouter API Key *</label>
+                  <input type="password" id="ai-api-key" placeholder="sk-or-v1-... (leave unchanged to keep saved)"
+                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                  <p class="text-[10px] text-slate-400 mt-1">Get a free key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" class="text-indigo-600 underline">openrouter.ai/keys</a>. Stored securely in database.</p>
+                </div>
+                <div>
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">OpenRouter Endpoint URL</label>
+                  <input type="text" id="ai-base-url" value="https://openrouter.ai/api/v1/chat/completions"
+                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                </div>
+              </div>
+
+              <div>
+                <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Default AI Model (Free models have $0 cost)</label>
+                <select id="ai-model-select"
+                  class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold text-slate-800 dark:text-white">
+                </select>
+              </div>
+
+              <!-- Add Custom AI Models -->
+              <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div>
+                  <div class="font-bold text-slate-800 dark:text-slate-200">➕ Add More AI Models (Free or Paid OpenRouter IDs)</div>
+                  <p class="text-[11px] text-slate-500">Add any OpenRouter model slug (e.g. <code class="font-mono text-indigo-600">nvidia/llama-3.1-nemotron-70b-instruct:free</code> or <code class="font-mono text-indigo-600">google/gemini-2.5-pro</code>).</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                  <div class="sm:col-span-5">
+                    <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">OpenRouter Model ID *</label>
+                    <input type="text" id="ai-custom-model-id" placeholder="provider/model-name:free"
+                      class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-mono text-xs" />
+                  </div>
+                  <div class="sm:col-span-4">
+                    <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Display Name</label>
+                    <input type="text" id="ai-custom-model-label" placeholder="e.g. Nemotron 70B (Free)"
+                      class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-xs" />
+                  </div>
+                  <div class="sm:col-span-3 flex items-center justify-between gap-2">
+                    <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-700 dark:text-emerald-400">
+                      <input type="checkbox" id="ai-custom-model-free" checked class="rounded text-emerald-600" />
+                      <span>Free ($0)</span>
+                    </label>
+                    <button type="button" onclick="addCustomAiModel()"
+                      class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold whitespace-nowrap">
+                      + Add
+                    </button>
+                  </div>
+                </div>
+                <div id="ai-custom-models-list" class="space-y-1.5"></div>
+              </div>
+
+              <div class="pt-4 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                <button type="button" id="btn-test-ai" onclick="testOpenRouterAi()"
+                  class="px-3.5 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold">
+                  🧪 Test AI Connection
+                </button>
+                <button type="submit" class="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-sm">
+                  Save AI Settings
                 </button>
               </div>
             </form>

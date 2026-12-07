@@ -2612,6 +2612,7 @@ window.loadMonthlyMeetingReport = async function() {
     const month = (monthInput && monthInput.value) ? monthInput.value : new Date().toISOString().substring(0, 7);
     const res = await apiFetch(`/api/meetings/monthly-report?month=${month}&workspace_id=${state.selectedWorkspace}`);
     lastMonthlyReportData = res;
+    loadMonthlyAiBrief(month);
 
     const k = res.kpis || {};
     document.getElementById('rep-kpi-total').textContent = k.totalSessions || 0;
@@ -5729,10 +5730,11 @@ window.closeDiscussionModal = function() {
 window.loadEmailSettings = async function() {
   if (!state.user?.isStrictAdmin) return;
   try {
-    const [res, waRes, gcalRes] = await Promise.all([
+    const [res, waRes, gcalRes, aiRes] = await Promise.all([
       apiFetch('/api/email-settings'),
       apiFetch('/api/whatsapp-settings').catch(() => null),
-      apiFetch('/api/google-calendar/settings').catch(() => null)
+      apiFetch('/api/google-calendar/settings').catch(() => null),
+      apiFetch('/api/ai-settings').catch(() => null)
     ]);
     const es = res.emailSettings || {};
     document.getElementById('es-smtp-host').value = es.smtp_host || '';
@@ -5791,8 +5793,288 @@ window.loadEmailSettings = async function() {
       document.getElementById('gcal-sync-btn')?.classList.toggle('hidden', !gc.connected);
       document.getElementById('gcal-disconnect-btn')?.classList.toggle('hidden', !gc.connected);
     }
+
+    if (aiRes && aiRes.aiSettings) {
+      const ai = aiRes.aiSettings;
+      aiDefaultModelsCache = ai.default_models || [];
+      aiCustomModelsDraft = Array.isArray(ai.custom_models) ? ai.custom_models.map(m => ({ ...m })) : [];
+      const enEl = document.getElementById('ai-enabled');
+      if (enEl) enEl.checked = Boolean(ai.enabled);
+      const fbEl = document.getElementById('ai-auto-fallback');
+      if (fbEl) fbEl.checked = ai.auto_fallback_free !== false;
+      const keyEl = document.getElementById('ai-api-key');
+      if (keyEl) keyEl.value = ai.api_key || '';
+      const urlEl = document.getElementById('ai-base-url');
+      if (urlEl) urlEl.value = ai.base_url || 'https://openrouter.ai/api/v1/chat/completions';
+
+      renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], ai.selected_model);
+      renderAiCustomModelsList();
+
+      const aiPill = document.getElementById('ai-status-pill');
+      if (aiPill) {
+        if (ai.enabled && ai.has_api_key) {
+          aiPill.textContent = 'Active • OpenRouter Ready';
+          aiPill.className = 'px-2.5 py-1 rounded bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold';
+        } else if (ai.has_api_key) {
+          aiPill.textContent = 'Key Saved (Disabled)';
+          aiPill.className = 'px-2.5 py-1 rounded bg-amber-100 text-amber-700 border border-amber-200 text-xs font-semibold';
+        } else {
+          aiPill.textContent = 'Not Configured';
+          aiPill.className = 'px-2.5 py-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold';
+        }
+      }
+    }
   } catch (err) {
     showToast(err.message, 'error');
+  }
+};
+
+// ============================================================================
+// OPENROUTER AI SETTINGS & MONTHLY MoM COMPILER
+// ============================================================================
+let aiDefaultModelsCache = [];
+let aiCustomModelsDraft = [];
+let lastCompiledAiBrief = null;
+
+function renderAiModelSelect(selectId, models, selectedId) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  const list = Array.isArray(models) ? models : [];
+  const uniqueMap = new Map();
+  list.forEach(m => {
+    if (m && m.id && !uniqueMap.has(m.id)) uniqueMap.set(m.id, m);
+  });
+  const all = Array.from(uniqueMap.values());
+  const freeModels = all.filter(m => m.free || String(m.id).includes(':free'));
+  const paidModels = all.filter(m => !(m.free || String(m.id).includes(':free')));
+
+  let html = '';
+  if (freeModels.length) {
+    html += `<optgroup label="💚 FREE OpenRouter Models ($0 Billing)">` +
+      freeModels.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join('') +
+      `</optgroup>`;
+  }
+  if (paidModels.length) {
+    html += `<optgroup label="⚡ Low-Cost / Custom Models">` +
+      paidModels.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join('') +
+      `</optgroup>`;
+  }
+  if (!html) {
+    html = `<option value="google/gemini-2.0-flash-exp:free">Gemini 2.0 Flash (FREE)</option>`;
+  }
+  sel.innerHTML = html;
+  if (selectedId && uniqueMap.has(selectedId)) {
+    sel.value = selectedId;
+  } else if (sel.options.length > 0) {
+    sel.selectedIndex = 0;
+  }
+}
+
+function renderAiCustomModelsList() {
+  const box = document.getElementById('ai-custom-models-list');
+  if (!box) return;
+  if (!aiCustomModelsDraft.length) {
+    box.innerHTML = `<div class="text-[11px] text-slate-400 italic">No custom models added yet. Pre-loaded free &amp; low-cost models are already available in the dropdown above.</div>`;
+    return;
+  }
+  box.innerHTML = aiCustomModelsDraft.map((m, idx) => `
+    <div class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+      <div class="min-w-0">
+        <span class="font-bold text-slate-800 dark:text-white">${escapeHtml(m.label || m.id)}</span>
+        <span class="ml-1.5 font-mono text-[10px] text-slate-400">${escapeHtml(m.id)}</span>
+        <span class="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${m.free ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}">
+          ${m.free ? 'FREE $0' : 'PAID'}
+        </span>
+      </div>
+      <button type="button" onclick="removeCustomAiModel(${idx})" class="text-red-500 hover:text-red-700 font-bold text-[11px]">Remove</button>
+    </div>
+  `).join('');
+}
+
+window.addCustomAiModel = function() {
+  const idEl = document.getElementById('ai-custom-model-id');
+  const labelEl = document.getElementById('ai-custom-model-label');
+  const freeEl = document.getElementById('ai-custom-model-free');
+  const id = (idEl?.value || '').trim();
+  if (!id || !id.includes('/')) {
+    showToast('Enter a valid OpenRouter Model ID like provider/model-name:free', 'error');
+    return;
+  }
+  const label = (labelEl?.value || '').trim() || id;
+  const isFree = Boolean(freeEl?.checked) || id.includes(':free');
+  if (aiCustomModelsDraft.some(m => m.id === id) || aiDefaultModelsCache.some(m => m.id === id)) {
+    showToast('This model is already in the list.', 'error');
+    return;
+  }
+  aiCustomModelsDraft.push({ id, label, free: isFree });
+  if (idEl) idEl.value = '';
+  if (labelEl) labelEl.value = '';
+  renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], id);
+  renderAiCustomModelsList();
+  showToast(`Added "${label}". Click "Save AI Settings" to persist.`);
+};
+
+window.removeCustomAiModel = function(idx) {
+  aiCustomModelsDraft.splice(idx, 1);
+  const currentSel = document.getElementById('ai-model-select')?.value || '';
+  renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], currentSel);
+  renderAiCustomModelsList();
+};
+
+window.testOpenRouterAi = async function() {
+  const btn = document.getElementById('btn-test-ai');
+  const orig = btn ? btn.innerHTML : '';
+  try {
+    if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Testing OpenRouter...'; }
+    const model = document.getElementById('ai-model-select')?.value || '';
+    const res = await apiFetch('/api/ai-settings/test', {
+      method: 'POST',
+      body: JSON.stringify({ model })
+    });
+    showToast(res.message || 'OpenRouter AI connected!');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+  }
+};
+
+window.loadMonthlyAiBrief = async function(month) {
+  try {
+    const res = await apiFetch(`/api/meetings/monthly-report/ai-brief?month=${encodeURIComponent(month)}&workspace_id=${encodeURIComponent(state.selectedWorkspace)}`);
+    renderAiModelSelect('mom-ai-model-select', res.models || [], res.selectedModel);
+
+    const setupBtn = document.getElementById('ai-brief-setup-link');
+    const emptyMsg = document.getElementById('ai-brief-empty-msg');
+    if (setupBtn) setupBtn.classList.toggle('hidden', Boolean(res.aiEnabled) || !state.user?.isStrictAdmin);
+    if (emptyMsg) {
+      emptyMsg.innerHTML = res.aiEnabled
+        ? `No AI Monthly Brief compiled for <strong>${escapeHtml(month)}</strong> yet. Click <strong>✨ Compile AI Monthly Brief</strong> above to analyze all discussions &amp; tasks.`
+        : `OpenRouter AI Compiler is not configured yet. ${state.user?.isStrictAdmin ? 'Configure your free OpenRouter API key in Settings to unlock one-click Monthly Executive Briefs.' : 'Ask your Admin to enable OpenRouter AI in Settings.'}`;
+    }
+
+    if (res.brief) {
+      renderMonthlyAiBrief(res.brief);
+    } else {
+      lastCompiledAiBrief = null;
+      document.getElementById('ai-brief-content')?.classList.add('hidden');
+      document.getElementById('ai-brief-actions')?.classList.add('hidden');
+      document.getElementById('ai-brief-track-badge')?.classList.add('hidden');
+      document.getElementById('ai-brief-empty')?.classList.remove('hidden');
+      const metaEl = document.getElementById('ai-brief-meta');
+      if (metaEl) metaEl.textContent = `Click "✨ Compile AI Monthly Brief" to generate a full-month executive summary of discussions, executed work, gaps, and improvements.`;
+    }
+  } catch (err) {
+    console.warn('AI Brief load skipped:', err.message);
+  }
+};
+
+window.compileMonthlyAiBrief = async function() {
+  const monthInput = document.getElementById('mom-report-month');
+  const month = (monthInput && monthInput.value) ? monthInput.value : new Date().toISOString().substring(0, 7);
+  const model = document.getElementById('mom-ai-model-select')?.value || '';
+  const btn = document.getElementById('btn-compile-ai-mom');
+  const orig = btn ? btn.innerHTML : '';
+
+  document.getElementById('ai-brief-empty')?.classList.add('hidden');
+  document.getElementById('ai-brief-content')?.classList.add('hidden');
+  document.getElementById('ai-brief-loading')?.classList.remove('hidden');
+  if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Compiling AI Brief...'; }
+
+  try {
+    const res = await apiFetch('/api/meetings/monthly-report/ai-compile', {
+      method: 'POST',
+      body: JSON.stringify({ month, workspace_id: state.selectedWorkspace, model })
+    });
+    if (res.brief) {
+      renderMonthlyAiBrief(res.brief);
+      showToast(res.message || 'AI Monthly Brief compiled!');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+    if (lastCompiledAiBrief) {
+      document.getElementById('ai-brief-content')?.classList.remove('hidden');
+    } else {
+      document.getElementById('ai-brief-empty')?.classList.remove('hidden');
+    }
+  } finally {
+    document.getElementById('ai-brief-loading')?.classList.add('hidden');
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+  }
+};
+
+window.renderMonthlyAiBrief = function(brief) {
+  if (!brief) return;
+  lastCompiledAiBrief = brief;
+  document.getElementById('ai-brief-empty')?.classList.add('hidden');
+  document.getElementById('ai-brief-loading')?.classList.add('hidden');
+  document.getElementById('ai-brief-content')?.classList.remove('hidden');
+  document.getElementById('ai-brief-actions')?.classList.remove('hidden');
+
+  const badge = document.getElementById('ai-brief-track-badge');
+  if (badge) {
+    const score = Number(brief.track_score || 0);
+    const status = brief.track_status || (score >= 80 ? 'On Track' : score >= 55 ? 'Needs Attention' : 'At Risk');
+    badge.textContent = `${score}% • ${status}`;
+    badge.className = score >= 80
+      ? 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200'
+      : score >= 55
+        ? 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200'
+        : 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-200';
+    badge.classList.remove('hidden');
+  }
+
+  const metaEl = document.getElementById('ai-brief-meta');
+  if (metaEl) {
+    metaEl.textContent = `Model: ${brief.model_used || 'OpenRouter'} • Analyzed ${brief.meetings_analyzed || 0} meeting(s) & ${brief.tasks_analyzed || 0} task(s) • Compiled ${brief.compiled_at || ''} by ${brief.compiled_by || 'Admin'}`;
+  }
+
+  const sumEl = document.getElementById('ai-brief-summary');
+  if (sumEl) sumEl.textContent = brief.executive_summary || 'No executive summary returned.';
+
+  const renderList = (id, items, emptyText) => {
+    const ul = document.getElementById(id);
+    if (!ul) return;
+    if (!Array.isArray(items) || !items.length) {
+      ul.innerHTML = `<li class="list-none -ml-4 text-slate-400 italic">${escapeHtml(emptyText)}</li>`;
+    } else {
+      ul.innerHTML = items.map(it => `<li class="leading-relaxed">${escapeHtml(String(it))}</li>`).join('');
+    }
+  };
+
+  renderList('ai-brief-discussions', brief.key_discussions, 'No discussion themes recorded.');
+  renderList('ai-brief-done', brief.accomplishments_done, 'No completed items identified yet.');
+  renderList('ai-brief-pending', brief.pending_and_gaps, 'No major gaps or pending blockers detected.');
+  renderList('ai-brief-improvements', brief.improvements_and_roadmap, 'No improvement recommendations listed.');
+};
+
+window.copyMonthlyAiBrief = async function() {
+  if (!lastCompiledAiBrief) return;
+  const b = lastCompiledAiBrief;
+  const text = [
+    `AI EXECUTIVE MONTHLY MoM BRIEF — ${b.month}`,
+    `On-Track Score: ${b.track_score}% (${b.track_status}) | Model: ${b.model_used}`,
+    ``,
+    `EXECUTIVE SUMMARY:`,
+    b.executive_summary,
+    ``,
+    `WHOLE-MONTH DISCUSSIONS:`,
+    ...(b.key_discussions || []).map(x => `• ${x}`),
+    ``,
+    `WHAT'S BEEN DONE (EXECUTED):`,
+    ...(b.accomplishments_done || []).map(x => `• ${x}`),
+    ``,
+    `PENDING & EXECUTION GAPS:`,
+    ...(b.pending_and_gaps || []).map(x => `• ${x}`),
+    ``,
+    `IMPROVEMENTS TO STAY ON TRACK:`,
+    ...(b.improvements_and_roadmap || []).map(x => `• ${x}`)
+  ].join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('AI Monthly Brief copied to clipboard!');
+  } catch {
+    showToast('Could not access clipboard.', 'error');
   }
 };
 
@@ -6559,6 +6841,29 @@ function bindEvents() {
     };
     try {
       const res = await apiFetch('/api/google-calendar/settings', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      showToast(res.message);
+      await loadEmailSettings();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // OpenRouter AI MoM Compiler Settings Form
+  document.getElementById('ai-settings-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      enabled: document.getElementById('ai-enabled').checked,
+      auto_fallback_free: document.getElementById('ai-auto-fallback').checked,
+      api_key: document.getElementById('ai-api-key').value.trim(),
+      base_url: document.getElementById('ai-base-url').value.trim() || 'https://openrouter.ai/api/v1/chat/completions',
+      selected_model: document.getElementById('ai-model-select').value,
+      custom_models: aiCustomModelsDraft
+    };
+    try {
+      const res = await apiFetch('/api/ai-settings', {
         method: 'PUT',
         body: JSON.stringify(payload)
       });

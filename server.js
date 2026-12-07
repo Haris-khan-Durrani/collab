@@ -587,6 +587,164 @@ function makeUserFeedToken(userId, secret) {
   return crypto.createHmac('sha256', secret || JWT_SECRET).update(`cal_feed_${userId}`).digest('hex').slice(0, 24);
 }
 
+// ==========================================
+// OPENROUTER AI MOM COMPILER ENGINE
+// Stored in `settings` (variable = 'ceo_ai_settings' & 'ceo_ai_mom_cache')
+// ==========================================
+const DEFAULT_OPENROUTER_MODELS = [
+  { id: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash (Free)', is_free: true },
+  { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B Instruct (Free)', is_free: true },
+  { id: 'deepseek/deepseek-chat-v3-0324:free', label: 'DeepSeek V3 (Free)', is_free: true },
+  { id: 'qwen/qwen-2.5-72b-instruct:free', label: 'Qwen 2.5 72B Instruct (Free)', is_free: true },
+  { id: 'mistralai/mistral-small-3.1-24b-instruct:free', label: 'Mistral Small 3.1 24B (Free)', is_free: true },
+  { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash (Low Cost)', is_free: false },
+  { id: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o Mini (Low Cost)', is_free: false },
+  { id: 'anthropic/claude-3.5-haiku', label: 'Claude 3.5 Haiku (Low Cost)', is_free: false }
+];
+
+async function getAiSettings() {
+  const defaults = {
+    enabled: false,
+    provider: 'openrouter',
+    base_url: 'https://openrouter.ai/api/v1/chat/completions',
+    api_key: '',
+    selected_model: 'google/gemini-2.0-flash-exp:free',
+    auto_fallback_free: true,
+    custom_models: [] // [{ id, label, is_free }]
+  };
+  try {
+    const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_ai_settings' LIMIT 1");
+    if (!rows.length || !rows[0].value) return defaults;
+    const parsed = JSON.parse(rows[0].value);
+    return {
+      ...defaults,
+      ...parsed,
+      enabled: Boolean(parsed.enabled),
+      auto_fallback_free: parsed.auto_fallback_free !== false,
+      base_url: String(parsed.base_url || defaults.base_url).trim(),
+      selected_model: String(parsed.selected_model || defaults.selected_model).trim(),
+      custom_models: Array.isArray(parsed.custom_models) ? parsed.custom_models.filter(m => m && m.id) : []
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+async function saveAiSettings(input) {
+  const current = await getAiSettings();
+  const incomingKey = input.api_key !== undefined ? String(input.api_key).trim() : '';
+  const finalApiKey = (!incomingKey || incomingKey.startsWith('••••')) ? current.api_key : incomingKey;
+  const cleanCustom = Array.isArray(input.custom_models)
+    ? input.custom_models
+        .filter(m => m && m.id && String(m.id).trim())
+        .map(m => ({
+          id: String(m.id).trim(),
+          label: String(m.label || m.id).trim(),
+          is_free: Boolean(m.is_free || String(m.id).includes(':free'))
+        }))
+    : current.custom_models;
+
+  const clean = {
+    enabled: input.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
+    provider: 'openrouter',
+    base_url: String(input.base_url || current.base_url || 'https://openrouter.ai/api/v1/chat/completions').trim(),
+    api_key: finalApiKey,
+    selected_model: String(input.selected_model || current.selected_model || 'google/gemini-2.0-flash-exp:free').trim(),
+    auto_fallback_free: input.auto_fallback_free !== undefined ? Boolean(input.auto_fallback_free) : current.auto_fallback_free,
+    custom_models: cleanCustom
+  };
+  const jsonStr = JSON.stringify(clean);
+  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_ai_settings' LIMIT 1");
+  if (rows.length) {
+    await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_ai_settings'", [jsonStr]);
+  } else {
+    await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_ai_settings', ?, NOW(), NOW())", [jsonStr]);
+  }
+  return clean;
+}
+
+async function getAiMomCache() {
+  try {
+    const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_ai_mom_cache' LIMIT 1");
+    if (!rows.length || !rows[0].value) return {};
+    const parsed = JSON.parse(rows[0].value);
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveAiMomCache(cacheObj) {
+  const keys = Object.keys(cacheObj || {});
+  if (keys.length > 24) {
+    keys.sort().slice(0, keys.length - 24).forEach(k => delete cacheObj[k]);
+  }
+  const jsonStr = JSON.stringify(cacheObj || {});
+  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_ai_mom_cache' LIMIT 1");
+  if (rows.length) {
+    await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_ai_mom_cache'", [jsonStr]);
+  } else {
+    await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_ai_mom_cache', ?, NOW(), NOW())", [jsonStr]);
+  }
+}
+
+async function callOpenRouterCompletion({ messages, modelOverride = null, maxTokens = 1600, referer = 'https://task.docman.ae' }) {
+  const cfg = await getAiSettings();
+  if (!cfg.api_key) {
+    throw new Error('OpenRouter API Key is not configured yet. Go to Email Settings → 🤖 AI MoM Compiler (OpenRouter) to add your key.');
+  }
+
+  const primaryModel = (modelOverride && String(modelOverride).trim()) || cfg.selected_model || 'google/gemini-2.0-flash-exp:free';
+  const allModels = [...DEFAULT_OPENROUTER_MODELS, ...(cfg.custom_models || [])];
+  const fallbackFreeModels = cfg.auto_fallback_free
+    ? allModels.filter(m => m.is_free && m.id !== primaryModel).map(m => m.id)
+    : [];
+  const tryModels = [primaryModel, ...fallbackFreeModels.slice(0, 3)];
+
+  let lastError = 'OpenRouter request failed';
+  for (const modelId of tryModels) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 35000);
+    try {
+      const resp = await fetch(cfg.base_url || 'https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${cfg.api_key}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': referer,
+          'X-Title': 'Task Manager AI MoM Compiler'
+        },
+        body: JSON.stringify({
+          model: modelId,
+          messages,
+          temperature: 0.3,
+          max_tokens: maxTokens
+        }),
+        signal: controller.signal
+      });
+      const rawText = await resp.text();
+      let data = {};
+      try { data = JSON.parse(rawText); } catch { data = { raw: rawText }; }
+
+      if (resp.ok && data.choices && data.choices[0]?.message?.content) {
+        return {
+          content: String(data.choices[0].message.content).trim(),
+          modelUsed: data.model || modelId,
+          usage: data.usage || null
+        };
+      }
+      lastError = data.error?.message || data.message || `HTTP ${resp.status} on ${modelId}`;
+      // If rate-limited (429) or model unavailable (404/503), try next free fallback model
+      if (![429, 404, 502, 503].includes(resp.status)) break;
+    } catch (err) {
+      lastError = err.name === 'AbortError' ? `Timeout on ${modelId}` : err.message;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+  throw new Error(lastError);
+}
+
 function hhmmToMins(tStr) {
   const [h, m] = String(tStr || '00:00').split(':').map(Number);
   return (h || 0) * 60 + (m || 0);
@@ -7199,6 +7357,257 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
     }
     if (govChanged) await saveMeetingGovernanceStore(govStore);
     res.json({ error: false, message: `Synced ${synced} upcoming meeting(s) to Google Calendar!` });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// ==========================================
+// OPENROUTER AI SETTINGS & MONTHLY MOM COMPILER ENDPOINTS
+// ==========================================
+app.get('/api/ai-settings', authMiddleware, async (req, res) => {
+  try {
+    const cfg = await getAiSettings();
+    const allModels = [
+      ...DEFAULT_OPENROUTER_MODELS,
+      ...(cfg.custom_models || []).filter(cm => !DEFAULT_OPENROUTER_MODELS.some(dm => dm.id === cm.id))
+    ];
+    // Non-admins only receive safe model list & enabled flag (never API key)
+    if (!req.user.isStrictAdmin) {
+      return res.json({
+        error: false,
+        aiSettings: {
+          enabled: cfg.enabled && Boolean(cfg.api_key),
+          selected_model: cfg.selected_model,
+          models: allModels
+        }
+      });
+    }
+    res.json({
+      error: false,
+      aiSettings: {
+        enabled: cfg.enabled,
+        base_url: cfg.base_url,
+        api_key: cfg.api_key ? `••••${cfg.api_key.slice(-6)}` : '',
+        has_api_key: Boolean(cfg.api_key),
+        selected_model: cfg.selected_model,
+        auto_fallback_free: cfg.auto_fallback_free,
+        custom_models: cfg.custom_models || [],
+        default_models: DEFAULT_OPENROUTER_MODELS,
+        models: allModels
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.put('/api/ai-settings', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Super Admin and Admin can configure AI Settings.' });
+  }
+  try {
+    const saved = await saveAiSettings(req.body || {});
+    addCronLog('AI', `Saved OpenRouter AI settings (${saved.enabled ? 'ENABLED' : 'DISABLED'} • Model: ${saved.selected_model})`);
+    res.json({ error: false, message: `AI settings saved! Active model: ${saved.selected_model}` });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.post('/api/ai-settings/test', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Admin only.' });
+  }
+  try {
+    const modelOverride = req.body?.model || null;
+    const baseOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const result = await callOpenRouterCompletion({
+      modelOverride,
+      maxTokens: 60,
+      referer: baseOrigin,
+      messages: [
+        { role: 'user', content: 'Reply with exactly: OpenRouter AI connection verified!' }
+      ]
+    });
+    res.json({
+      error: false,
+      message: `Connected! Model "${result.modelUsed}" replied: ${result.content.slice(0, 100)}`,
+      modelUsed: result.modelUsed
+    });
+  } catch (err) {
+    res.status(400).json({ error: true, message: `OpenRouter Error: ${err.message}` });
+  }
+});
+
+// Get cached AI Monthly MoM Brief if already compiled for this month
+app.get('/api/meetings/monthly-report/ai-brief', authMiddleware, async (req, res) => {
+  try {
+    const month = req.query.month || getLocalDateStr().substring(0, 7);
+    const wsKey = req.query.workspace_id || 'all';
+    const cache = await getAiMomCache();
+    const key = `${month}__${wsKey}`;
+    const aiCfg = await getAiSettings();
+    const allModels = [
+      ...DEFAULT_OPENROUTER_MODELS,
+      ...(aiCfg.custom_models || []).filter(cm => !DEFAULT_OPENROUTER_MODELS.some(dm => dm.id === cm.id))
+    ];
+    res.json({
+      error: false,
+      aiEnabled: Boolean(aiCfg.enabled && aiCfg.api_key),
+      selectedModel: aiCfg.selected_model,
+      models: allModels,
+      brief: cache[key] || null
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Compile Whole Month Executive Brief from all Meetings MoM + Task Execution Progress via OpenRouter AI
+app.post('/api/meetings/monthly-report/ai-compile', authMiddleware, async (req, res) => {
+  try {
+    const month = (req.body?.month && /^\d{4}-\d{2}$/.test(req.body.month))
+      ? req.body.month
+      : getLocalDateStr().substring(0, 7);
+    const workspaceId = (req.body?.workspace_id && req.body.workspace_id !== 'all') ? Number(req.body.workspace_id) : null;
+    const modelOverride = req.body?.model || null;
+    const heldWsIds = await getHeldWorkspaceIds();
+
+    let mWhere = 'WHERE DATE_FORMAT(m.start_date_time, "%Y-%m") = ?';
+    const mParams = [month];
+    if (heldWsIds.length) mWhere += ` AND m.workspace_id NOT IN (${heldWsIds.join(',')})`;
+    if (workspaceId) { mWhere += ' AND m.workspace_id = ?'; mParams.push(workspaceId); }
+
+    const [meetings] = await pool.query(`
+      SELECT m.id, m.title, m.start_date_time, m.end_date_time, w.title AS workspace_title
+      FROM meetings m
+      LEFT JOIN workspaces w ON w.id = m.workspace_id
+      ${mWhere}
+      ORDER BY m.start_date_time ASC
+    `, mParams);
+
+    const govStore = await getMeetingGovernanceStore();
+
+    // Also pull the month's task execution summary so AI can compare discussions vs what's actually been done!
+    let tWhere = 'WHERE (DATE_FORMAT(t.due_date, "%Y-%m") = ? OR DATE_FORMAT(t.updated_at, "%Y-%m") = ?)';
+    const tParams = [month, month];
+    if (heldWsIds.length) tWhere += ` AND t.workspace_id NOT IN (${heldWsIds.join(',')})`;
+    if (workspaceId) { tWhere += ' AND t.workspace_id = ?'; tParams.push(workspaceId); }
+
+    const [monthTasks] = await pool.query(`
+      SELECT t.id, t.title, t.due_date, t.completion_percentage, p.title AS project_title, s.title AS status_title
+      FROM tasks t
+      LEFT JOIN projects p ON p.id = t.project_id
+      LEFT JOIN statuses s ON s.id = t.status_id
+      ${tWhere}
+      ORDER BY t.updated_at DESC
+      LIMIT 80
+    `, tParams);
+
+    const meetingSummaries = meetings.map(m => {
+      const rec = govStore.records[m.id] || {};
+      return {
+        date: String(m.start_date_time).substring(0, 10),
+        title: m.title,
+        workspace: m.workspace_title || 'General',
+        status: rec.status || 'scheduled',
+        highlights: rec.mom_highlights || '',
+        discussion: rec.mom_discussion || '',
+        decisions: rec.mom_decisions || '',
+        guests: (rec.guests || []).map(g => g.name).join(', ')
+      };
+    });
+
+    const completedTasks = monthTasks.filter(t => String(t.status_title || '').toLowerCase().includes('complete') || Number(t.completion_percentage) >= 100);
+    const pendingTasks = monthTasks.filter(t => !completedTasks.includes(t));
+
+    if (meetings.length === 0 && monthTasks.length === 0) {
+      return res.status(400).json({ error: true, message: `No meetings or tasks found for ${month} to compile.` });
+    }
+
+    const promptData = `
+MONTH: ${month}
+TOTAL MEETINGS: ${meetings.length}
+MEETINGS & MOM RECORDS:
+${meetingSummaries.map((m, i) => `${i + 1}. [${m.date}] ${m.title} (${m.workspace}, ${m.status})
+   - Highlights: ${m.highlights || 'None recorded'}
+   - Discussion: ${m.discussion || 'None recorded'}
+   - Decisions/Actions: ${m.decisions || 'None recorded'}`).join('\n')}
+
+COMPLETED TASKS THIS MONTH (${completedTasks.length}):
+${completedTasks.slice(0, 30).map(t => `- ${t.title} [${t.project_title || 'General'}] (100%)`).join('\n') || 'None'}
+
+IN-PROGRESS / PENDING TASKS THIS MONTH (${pendingTasks.length}):
+${pendingTasks.slice(0, 30).map(t => `- ${t.title} [${t.project_title || 'General'}] (${t.status_title || 'Open'}, ${t.completion_percentage || 0}%, Due: ${t.due_date ? String(t.due_date).substring(0, 10) : 'No date'})`).join('\n') || 'None'}
+`.trim();
+
+    const systemPrompt = `You are an Executive Chief-of-Staff AI compiling a crisp, high-clarity Monthly Management Brief for a CEO.
+Analyze ALL meeting discussions (MoM), highlights, decisions, AND actual task execution progress.
+Return STRICT valid JSON only (no markdown code fences) with this exact schema:
+{
+  "track_score": 0-100,
+  "track_status": "On Track" | "Needs Attention" | "At Risk",
+  "executive_summary": "3-4 crisp sentences summarizing the entire month's progress, alignment, and direction.",
+  "key_discussions": ["Clear bullet point summarizing a major discussion theme from the meetings", "..."],
+  "accomplishments_done": ["Clear bullet point of what was actually executed/completed on those discussions", "..."],
+  "pending_and_gaps": ["Clear bullet point of open decisions, unrecorded MoMs, blockers, or pending items", "..."],
+  "improvements_and_roadmap": ["Concrete, actionable improvement to implement next month to keep the team on track", "..."]
+}`;
+
+    const baseOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const aiRes = await callOpenRouterCompletion({
+      modelOverride,
+      maxTokens: 1800,
+      referer: baseOrigin,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: promptData }
+      ]
+    });
+
+    // Parse JSON cleanly even if the model wraps it in ```json ... ```
+    let parsed = null;
+    try {
+      const cleaned = aiRes.content.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      parsed = JSON.parse(firstBrace >= 0 && lastBrace > firstBrace ? cleaned.slice(firstBrace, lastBrace + 1) : cleaned);
+    } catch {
+      parsed = {
+        track_score: 75,
+        track_status: 'Needs Attention',
+        executive_summary: aiRes.content,
+        key_discussions: [],
+        accomplishments_done: [],
+        pending_and_gaps: [],
+        improvements_and_roadmap: []
+      };
+    }
+
+    const compiledBrief = {
+      month,
+      workspace_id: workspaceId || 'all',
+      model_used: aiRes.modelUsed,
+      compiled_at: getLocalDateTimeStr(),
+      compiled_by: `${req.user.first_name} ${req.user.last_name || ''}`.trim(),
+      meetings_analyzed: meetings.length,
+      tasks_analyzed: monthTasks.length,
+      track_score: Math.max(0, Math.min(100, Number(parsed.track_score) || 75)),
+      track_status: parsed.track_status || 'On Track',
+      executive_summary: String(parsed.executive_summary || ''),
+      key_discussions: Array.isArray(parsed.key_discussions) ? parsed.key_discussions : [],
+      accomplishments_done: Array.isArray(parsed.accomplishments_done) ? parsed.accomplishments_done : [],
+      pending_and_gaps: Array.isArray(parsed.pending_and_gaps) ? parsed.pending_and_gaps : [],
+      improvements_and_roadmap: Array.isArray(parsed.improvements_and_roadmap) ? parsed.improvements_and_roadmap : []
+    };
+
+    const cache = await getAiMomCache();
+    cache[`${month}__${workspaceId || 'all'}`] = compiledBrief;
+    await saveAiMomCache(cache);
+    addCronLog('AI_MOM', `Compiled AI Monthly Brief for ${month} using ${aiRes.modelUsed}`);
+
+    res.json({ error: false, message: `AI Monthly Brief compiled via ${aiRes.modelUsed}!`, brief: compiledBrief });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
   }
