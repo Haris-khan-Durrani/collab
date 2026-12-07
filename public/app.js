@@ -1645,9 +1645,17 @@ window.setMeetingsTabMode = function(mode) {
       : 'px-3 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 whitespace-nowrap';
   });
 
+  // Hide recurring rules strip on Monthly Report so the executive brief sits right at the top
+  const recBox = document.getElementById('meetings-recurring-rules-box');
+  if (recBox) {
+    const hasActiveRules = (state.meetingRecurringRules || []).some(r => r.is_active);
+    recBox.classList.toggle('hidden', mode === 'report' || !hasActiveRules);
+  }
+
   if (mode === 'report') {
     const monthInput = document.getElementById('mom-report-month');
     if (monthInput && !monthInput.value) monthInput.value = new Date().toISOString().substring(0, 7);
+    setMonthlyReportSection(state.monthlyReportSection || 'ai');
     loadMonthlyMeetingReport();
   } else if (mode === 'calendar') {
     renderWeeklyMeetingsCalendar();
@@ -1656,6 +1664,30 @@ window.setMeetingsTabMode = function(mode) {
     if (dInput && !dInput.value) dInput.value = localDateStr(new Date());
     loadTeamAvailability();
   }
+};
+
+window.setMonthlyReportSection = function(section) {
+  const valid = ['ai', 'attendance', 'ledger', 'all'];
+  const target = valid.includes(section) ? section : 'ai';
+  state.monthlyReportSection = target;
+
+  const panels = {
+    ai: document.getElementById('mom-ai-brief-card'),
+    attendance: document.getElementById('report-section-attendance'),
+    ledger: document.getElementById('report-section-ledger')
+  };
+  Object.entries(panels).forEach(([key, el]) => {
+    if (!el) return;
+    const show = target === 'all' || target === key;
+    el.classList.toggle('hidden', !show);
+  });
+
+  const activeCls = 'px-3 py-1.5 rounded-lg text-xs font-semibold transition bg-indigo-600 text-white shadow-xs';
+  const inactiveCls = 'px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700';
+  valid.forEach(k => {
+    const btn = document.getElementById(`rep-subtab-btn-${k}`);
+    if (btn) btn.className = k === target ? activeCls : inactiveCls;
+  });
 };
 
 // ============================================================================
@@ -2214,7 +2246,9 @@ function renderMeetingsTable() {
   const rulesList = document.getElementById('meetings-recurring-rules-list');
   const activeRules = (state.meetingRecurringRules || []).filter(r => r.is_active);
   if (rulesBox && rulesList) {
-    if (activeRules.length === 0) {
+    const countPill = document.getElementById('meetings-recurring-count-pill');
+    if (countPill) countPill.textContent = `${activeRules.length} ${activeRules.length === 1 ? 'rule' : 'rules'}`;
+    if (activeRules.length === 0 || state.meetingsTabMode === 'report') {
       rulesBox.classList.add('hidden');
     } else {
       rulesBox.classList.remove('hidden');

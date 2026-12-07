@@ -990,59 +990,53 @@
         <!-- =====================================================
              TAB 4: MEETINGS, ATTENDANCE, MINUTES OF MEETING (MoM) & MONTHLY EXECUTIVE REPORT
         ====================================================== -->
-        <section id="tab-meetings" class="tab-panel hidden space-y-5">
-          <!-- Header & Mode Switcher -->
-          <div class="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
-            <div>
-              <div class="flex items-center gap-2">
-                <h3 class="text-sm font-bold text-slate-900 dark:text-white">Meetings, Attendance & Minutes of Meeting (MoM) Hub</h3>
-                <span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">Auto-Email & Monthly Report</span>
-              </div>
-              <p class="text-xs text-slate-500 mt-0.5">
-                Schedule Team or Individual 1-on-1 recurring meetings, mark live attendance, record Minutes of Meeting (MoM) & team highlights, and generate the End-of-Month Higher Management Report.
-              </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="inline-flex rounded-lg bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
+        <section id="tab-meetings" class="tab-panel hidden space-y-4">
+          <!-- Clean Compact Header & Mode Switcher -->
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-800 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs print:hidden">
+            <div class="flex items-center gap-3">
+              <h3 class="text-sm font-bold text-slate-900 dark:text-white">📅 Meetings &amp; MoM</h3>
+              <div class="inline-flex flex-wrap rounded-lg bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
                 <button type="button" id="btn-meetings-view-calendar" onclick="setMeetingsTabMode('calendar')"
                   class="px-3 py-1.5 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs">
-                  🗓️ Weekly Meeting Calendar
+                  🗓️ Calendar
                 </button>
                 <button type="button" id="btn-meetings-view-availability" onclick="setMeetingsTabMode('availability')"
                   class="px-3 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900">
-                  🟢 Team Availability &amp; Booking
+                  🟢 Availability
                 </button>
                 <button type="button" id="btn-meetings-view-list" onclick="setMeetingsTabMode('list')"
                   class="px-3 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900">
-                  📋 All Meetings Table
+                  📋 All Meetings
                 </button>
                 <button type="button" id="btn-meetings-view-report" onclick="setMeetingsTabMode('report')"
                   class="px-3 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900">
-                  📊 End-of-Month Executive MoM Report
+                  📊 Monthly Report &amp; AI
                 </button>
               </div>
-
-              <button onclick="openMeetingModal()"
-                class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs">
-                <i data-lucide="calendar-plus" class="w-4 h-4"></i>
-                <span>+ Schedule Meeting / 1-on-1</span>
-              </button>
             </div>
+
+            <button onclick="openMeetingModal()"
+              class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs">
+              <i data-lucide="calendar-plus" class="w-4 h-4"></i>
+              <span>+ Schedule Meeting</span>
+            </button>
           </div>
 
-          <!-- Active Recurring Meeting Schedules Banner (Shows Next Upcoming Time Slot) -->
-          <div id="meetings-recurring-rules-box" class="hidden bg-emerald-50/50 dark:bg-slate-800/80 rounded-xl border border-emerald-200 dark:border-slate-700 p-4">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <!-- Compact Collapsible Active Recurring Meeting Schedules Strip -->
+          <details id="meetings-recurring-rules-box" class="hidden bg-emerald-50/50 dark:bg-slate-800/80 rounded-xl border border-emerald-200 dark:border-slate-700 overflow-hidden print:hidden">
+            <summary class="px-4 py-2.5 cursor-pointer flex flex-wrap items-center justify-between gap-2 hover:bg-emerald-50 dark:hover:bg-slate-800 select-none">
               <div class="flex items-center gap-2">
-                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                <h4 class="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                  🔁 Active Recurring Meeting Schedules & Next Upcoming Time Slots
-                </h4>
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span class="text-xs font-bold text-emerald-900 dark:text-emerald-300">🔁 Active Recurring Meetings</span>
+                <span id="meetings-recurring-count-pill" class="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">0 rules</span>
+                <span class="hidden sm:inline text-[11px] text-slate-500">• Auto-reminds attendees 1 day before</span>
               </div>
-              <span class="text-[11px] text-slate-500">⏰ Auto-sends reminder emails to Team & Guests <strong>1 Day Before</strong> each scheduled meeting</span>
+              <span class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">Show / Manage ▾</span>
+            </summary>
+            <div class="px-4 pb-4 pt-2 border-t border-emerald-200/60 dark:border-slate-700">
+              <div id="meetings-recurring-rules-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 text-xs"></div>
             </div>
-            <div id="meetings-recurring-rules-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 text-xs"></div>
-          </div>
+          </details>
 
           <!-- SUB-VIEW 0B: TEAM AVAILABILITY & BOOKING MATRIX (Free vs Booked + Live ICS & Google Calendar Sync) -->
           <div id="meetings-subview-availability" class="hidden space-y-4">
@@ -1149,71 +1143,99 @@
             </div>
           </div>
 
-          <!-- SUB-VIEW 2: END-OF-MONTH HIGHER MANAGEMENT REPORT (Attendance Scorecard + Highlights + MoM Digest) -->
-          <div id="meetings-subview-report" class="hidden space-y-5">
-            <!-- Report Filter & Export Toolbar -->
-            <div class="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-wrap items-center justify-between gap-3">
-              <div class="flex flex-wrap items-center gap-3">
-                <div>
-                  <label class="block text-[10px] font-bold uppercase text-slate-400">Select Report Month</label>
-                  <input type="month" id="mom-report-month" onchange="loadMonthlyMeetingReport()"
-                    class="mt-0.5 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-bold text-slate-900 dark:text-white" />
-                </div>
-                <div class="text-xs text-slate-500 max-w-md">
-                  Consolidated board report showing <strong>Team & Individual Attendance Rates</strong>, <strong>Key Team Highlights</strong>, <strong>Discussions</strong>, and <strong>Action Decisions</strong> for higher management review.
-                </div>
+          <!-- SUB-VIEW 2: END-OF-MONTH HIGHER MANAGEMENT REPORT (Clean Tabbed Executive View) -->
+          <div id="meetings-subview-report" class="hidden space-y-4">
+            <!-- Clean Compact Report Toolbar -->
+            <div class="bg-white dark:bg-slate-800 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <label for="mom-report-month" class="text-xs font-bold text-slate-600 dark:text-slate-300">Month:</label>
+                <input type="month" id="mom-report-month" onchange="loadMonthlyMeetingReport()"
+                  class="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-bold text-slate-900 dark:text-white" />
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <select id="mom-ai-model-select" title="Select OpenRouter AI Model (FREE models = $0 billing)"
-                  class="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-slate-800 dark:text-white max-w-[230px]">
+
+              <div class="flex flex-wrap items-center gap-2 print:hidden">
+                <select id="mom-ai-model-select" title="Select configured OpenRouter AI Model"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-slate-800 dark:text-white max-w-[200px]">
                   <option value="">Default AI Model</option>
                 </select>
                 <button type="button" id="btn-compile-ai-mom" onclick="compileMonthlyAiBrief()"
-                  class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5">
-                  <span>✨ Compile AI Monthly Brief</span>
+                  class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5">
+                  <span>✨ Compile AI Brief</span>
                 </button>
                 <button type="button" onclick="exportMonthlyMomCSV()"
-                  class="px-3.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-800 dark:text-white text-xs font-semibold">
-                  ⬇ Export Monthly MoM CSV
+                  class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-white text-xs font-semibold">
+                  ⬇ CSV
                 </button>
                 <button type="button" onclick="window.print()"
-                  class="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">
-                  🖨 Print / Save Executive PDF Report
+                  class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">
+                  🖨 Print PDF
                 </button>
               </div>
             </div>
 
-            <!-- Monthly Executive KPIs -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-              <div class="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs">
-                <span class="text-[11px] font-semibold uppercase text-slate-400">Total Meetings in Month</span>
-                <div id="rep-kpi-total" class="text-2xl font-bold text-slate-900 dark:text-white mt-1">0</div>
-                <span id="rep-kpi-split" class="text-[11px] text-slate-500">0 Team • 0 Individual</span>
+            <!-- Compact 5-Metric Executive Strip -->
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              <div class="px-4 py-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <span class="text-[10px] font-bold uppercase text-slate-400">Meetings</span>
+                <div class="flex items-baseline justify-between mt-0.5">
+                  <span id="rep-kpi-total" class="text-xl font-bold text-slate-900 dark:text-white">0</span>
+                  <span id="rep-kpi-split" class="text-[10px] text-slate-500">0 Team • 0 1-on-1</span>
+                </div>
               </div>
-              <div class="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs">
-                <span class="text-[11px] font-semibold uppercase text-slate-400">MoM Recorded</span>
-                <div id="rep-kpi-mom" class="text-2xl font-bold text-blue-600 mt-1">0</div>
-                <span class="text-[11px] text-slate-500">Sessions with logged minutes</span>
+              <div class="px-4 py-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <span class="text-[10px] font-bold uppercase text-slate-400">MoM Logged</span>
+                <div class="flex items-baseline justify-between mt-0.5">
+                  <span id="rep-kpi-mom" class="text-xl font-bold text-blue-600">0</span>
+                  <span class="text-[10px] text-slate-500">with minutes</span>
+                </div>
               </div>
-              <div class="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs">
-                <span class="text-[11px] font-semibold uppercase text-slate-400">Avg Team Attendance</span>
-                <div id="rep-kpi-attendance" class="text-2xl font-bold text-emerald-600 mt-1">0%</div>
-                <span id="rep-kpi-attendance-sub" class="text-[11px] text-slate-500">Present + Late vs Invited</span>
+              <div class="px-4 py-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <span class="text-[10px] font-bold uppercase text-slate-400">Avg Attendance</span>
+                <div class="flex items-baseline justify-between mt-0.5">
+                  <span id="rep-kpi-attendance" class="text-xl font-bold text-emerald-600">0%</span>
+                  <span id="rep-kpi-attendance-sub" class="text-[10px] text-slate-500">present rate</span>
+                </div>
               </div>
-              <div class="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs">
-                <span class="text-[11px] font-semibold uppercase text-slate-400">Team Highlights Logged</span>
-                <div id="rep-kpi-highlights" class="text-2xl font-bold text-amber-600 mt-1">0</div>
-                <span class="text-[11px] text-slate-500">Key points for management</span>
+              <div class="px-4 py-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <span class="text-[10px] font-bold uppercase text-slate-400">Highlights</span>
+                <div class="flex items-baseline justify-between mt-0.5">
+                  <span id="rep-kpi-highlights" class="text-xl font-bold text-amber-600">0</span>
+                  <span class="text-[10px] text-slate-500">key points</span>
+                </div>
               </div>
-              <div class="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs">
-                <span class="text-[11px] font-semibold uppercase text-slate-400">Active Auto-Recurring</span>
-                <div id="rep-kpi-recurring" class="text-2xl font-bold text-purple-600 mt-1">0</div>
-                <span class="text-[11px] text-slate-500">Standing team/1-on-1 rules</span>
+              <div class="px-4 py-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <span class="text-[10px] font-bold uppercase text-slate-400">Recurring Rules</span>
+                <div class="flex items-baseline justify-between mt-0.5">
+                  <span id="rep-kpi-recurring" class="text-xl font-bold text-purple-600">0</span>
+                  <span class="text-[10px] text-slate-500">active</span>
+                </div>
               </div>
             </div>
 
-            <!-- AI EXECUTIVE MONTHLY MoM BRIEF (OpenRouter Compiler) -->
-            <div id="mom-ai-brief-card" class="bg-white dark:bg-slate-800 rounded-xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm overflow-hidden">
+            <!-- Clean Report Section Tabs (Keeps Screen Focused & Uncluttered; Print Always Prints All) -->
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 print:hidden">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" id="rep-subtab-btn-ai" onclick="setMonthlyReportSection('ai')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-semibold transition bg-indigo-600 text-white shadow-xs">
+                  ✨ AI Brief &amp; Q&amp;A
+                </button>
+                <button type="button" id="rep-subtab-btn-attendance" onclick="setMonthlyReportSection('attendance')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700">
+                  👥 Attendance &amp; Highlights
+                </button>
+                <button type="button" id="rep-subtab-btn-ledger" onclick="setMonthlyReportSection('ledger')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700">
+                  📝 Full MoM Ledger
+                </button>
+              </div>
+              <button type="button" id="rep-subtab-btn-all" onclick="setMonthlyReportSection('all')"
+                class="px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700">
+                📄 Show All Sections
+              </button>
+            </div>
+
+            <!-- REPORT SECTION 1: AI EXECUTIVE MONTHLY MoM BRIEF & Q&A -->
+            <div id="mom-ai-brief-card" class="report-section-panel print:block bg-white dark:bg-slate-800 rounded-xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm overflow-hidden">
               <div class="px-5 py-3.5 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/20 flex flex-wrap items-center justify-between gap-3">
                 <div class="flex items-center gap-2.5">
                   <span class="text-lg">🤖</span>
@@ -1356,8 +1378,8 @@
               </div>
             </div>
 
-            <!-- Two Column: Member Attendance Scorecard + Key Team Highlights Rollup -->
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <!-- REPORT SECTION 2: Member Attendance Scorecard + Key Team Highlights Rollup -->
+            <div id="report-section-attendance" class="report-section-panel hidden print:grid grid grid-cols-1 lg:grid-cols-3 gap-5">
               <!-- Individual Attendance Scorecard -->
               <div class="lg:col-span-1 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
                 <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/60">
@@ -1421,8 +1443,8 @@
               </div>
             </div>
 
-            <!-- Full Chronological Minutes of Meeting (MoM) Ledger -->
-            <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+            <!-- REPORT SECTION 3: Full Chronological Minutes of Meeting (MoM) Ledger -->
+            <div id="report-section-ledger" class="report-section-panel hidden print:block bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
               <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
                 <div>
                   <h4 class="text-sm font-bold text-slate-900 dark:text-white">
