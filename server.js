@@ -591,16 +591,81 @@ function makeUserFeedToken(userId, secret) {
 // OPENROUTER AI MOM COMPILER ENGINE
 // Stored in `settings` (variable = 'ceo_ai_settings' & 'ceo_ai_mom_cache')
 // ==========================================
-const DEFAULT_OPENROUTER_MODELS = [
-  { id: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash (Free)', is_free: true },
-  { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B Instruct (Free)', is_free: true },
-  { id: 'deepseek/deepseek-chat-v3-0324:free', label: 'DeepSeek V3 (Free)', is_free: true },
-  { id: 'qwen/qwen-2.5-72b-instruct:free', label: 'Qwen 2.5 72B Instruct (Free)', is_free: true },
-  { id: 'mistralai/mistral-small-3.1-24b-instruct:free', label: 'Mistral Small 3.1 24B (Free)', is_free: true },
-  { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash (Low Cost)', is_free: false },
-  { id: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o Mini (Low Cost)', is_free: false },
-  { id: 'anthropic/claude-3.5-haiku', label: 'Claude 3.5 Haiku (Low Cost)', is_free: false }
-];
+let liveOpenRouterFreeCache = { fetchedAt: 0, models: [] };
+
+function normalizeAiModel(m) {
+  if (!m || !m.id) return null;
+  const id = String(m.id).trim();
+  if (!id) return null;
+  const isFree = Boolean(m.is_free || m.free || id.endsWith(':free') || id === 'openrouter/free');
+  return {
+    id,
+    label: String(m.label || m.name || id).trim(),
+    is_free: isFree,
+    free: isFree
+  };
+}
+
+async function fetchLiveOpenRouterFreeModels(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && liveOpenRouterFreeCache.models.length && (now - liveOpenRouterFreeCache.fetchedAt) < 15 * 60 * 1000) {
+    return liveOpenRouterFreeCache.models;
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const resp = await fetch('https://openrouter.ai/api/v1/models', {
+      headers: { 'Accept': 'application/json' },
+      signal: controller.signal
+    });
+    if (!resp.ok) throw new Error(`OpenRouter catalog returned HTTP ${resp.status}`);
+    const data = await resp.json();
+    const rawList = Array.isArray(data?.data) ? data.data : [];
+
+    const freeModels = rawList
+      .filter(m => {
+        if (!m || !m.id) return false;
+        const pPrompt = m.pricing?.prompt !== undefined ? Number(m.pricing.prompt) : NaN;
+        const pComp = m.pricing?.completion !== undefined ? Number(m.pricing.completion) : NaN;
+        const isZeroPrice = (pPrompt === 0 && pComp === 0);
+        return isZeroPrice || String(m.id).endsWith(':free') || m.id === 'openrouter/free';
+      })
+      .map(m => ({
+        id: String(m.id).trim(),
+        label: String(m.name || m.id).replace(/\s*\(free\)\s*$/i, '').trim() + ' (Free)',
+        context_length: Number(m.context_length) || 0,
+        is_free: true,
+        free: true
+      }));
+
+    // Prioritize reliable/popular providers at the top
+    const priorityOrder = ['openrouter/free', 'google/', 'meta-llama/', 'qwen/', 'deepseek/', 'mistralai/', 'nvidia/'];
+    freeModels.sort((a, b) => {
+      const pa = priorityOrder.findIndex(p => a.id.startsWith(p));
+      const pb = priorityOrder.findIndex(p => b.id.startsWith(p));
+      const sa = pa === -1 ? 99 : pa;
+      const sb = pb === -1 ? 99 : pb;
+      if (sa !== sb) return sa - sb;
+      return (b.context_length || 0) - (a.context_length || 0);
+    });
+
+    // Always include OpenRouter's built-in smart free auto-router at the top if not already present
+    if (!freeModels.some(m => m.id === 'openrouter/free')) {
+      freeModels.unshift({
+        id: 'openrouter/free',
+        label: 'OpenRouter Auto-Free Router (Free)',
+        context_length: 128000,
+        is_free: true,
+        free: true
+      });
+    }
+
+    liveOpenRouterFreeCache = { fetchedAt: now, models: freeModels };
+    return freeModels;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 async function getAiSettings() {
   const defaults = {
@@ -608,22 +673,26 @@ async function getAiSettings() {
     provider: 'openrouter',
     base_url: 'https://openrouter.ai/api/v1/chat/completions',
     api_key: '',
-    selected_model: 'google/gemini-2.0-flash-exp:free',
+    selected_model: '',
     auto_fallback_free: true,
-    custom_models: [] // [{ id, label, is_free }]
+    custom_models: [] // Configured models: [{ id, label, is_free, free }]
   };
   try {
     const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_ai_settings' LIMIT 1");
     if (!rows.length || !rows[0].value) return defaults;
     const parsed = JSON.parse(rows[0].value);
+    const normalizedCustom = Array.isArray(parsed.custom_models)
+      ? parsed.custom_models.map(normalizeAiModel).filter(Boolean)
+      : [];
+    const selected = String(parsed.selected_model || '').trim() || (normalizedCustom[0]?.id || '');
     return {
       ...defaults,
       ...parsed,
       enabled: Boolean(parsed.enabled),
       auto_fallback_free: parsed.auto_fallback_free !== false,
       base_url: String(parsed.base_url || defaults.base_url).trim(),
-      selected_model: String(parsed.selected_model || defaults.selected_model).trim(),
-      custom_models: Array.isArray(parsed.custom_models) ? parsed.custom_models.filter(m => m && m.id) : []
+      selected_model: selected,
+      custom_models: normalizedCustom
     };
   } catch {
     return defaults;
@@ -635,21 +704,18 @@ async function saveAiSettings(input) {
   const incomingKey = input.api_key !== undefined ? String(input.api_key).trim() : '';
   const finalApiKey = (!incomingKey || incomingKey.startsWith('••••')) ? current.api_key : incomingKey;
   const cleanCustom = Array.isArray(input.custom_models)
-    ? input.custom_models
-        .filter(m => m && m.id && String(m.id).trim())
-        .map(m => ({
-          id: String(m.id).trim(),
-          label: String(m.label || m.id).trim(),
-          is_free: Boolean(m.is_free || String(m.id).includes(':free'))
-        }))
+    ? input.custom_models.map(normalizeAiModel).filter(Boolean)
     : current.custom_models;
+
+  const requestedModel = String(input.selected_model !== undefined ? input.selected_model : current.selected_model || '').trim();
+  const finalSelected = requestedModel || (cleanCustom[0]?.id || '');
 
   const clean = {
     enabled: input.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
     provider: 'openrouter',
     base_url: String(input.base_url || current.base_url || 'https://openrouter.ai/api/v1/chat/completions').trim(),
     api_key: finalApiKey,
-    selected_model: String(input.selected_model || current.selected_model || 'google/gemini-2.0-flash-exp:free').trim(),
+    selected_model: finalSelected,
     auto_fallback_free: input.auto_fallback_free !== undefined ? Boolean(input.auto_fallback_free) : current.auto_fallback_free,
     custom_models: cleanCustom
   };
@@ -691,13 +757,16 @@ async function saveAiMomCache(cacheObj) {
 async function callOpenRouterCompletion({ messages, modelOverride = null, maxTokens = 1600, referer = 'https://task.docman.ae' }) {
   const cfg = await getAiSettings();
   if (!cfg.api_key) {
-    throw new Error('OpenRouter API Key is not configured yet. Go to Email Settings → 🤖 AI MoM Compiler (OpenRouter) to add your key.');
+    throw new Error('OpenRouter API Key is not configured yet. Go to Settings → 🤖 AI MoM Compiler to add your key.');
   }
 
-  const primaryModel = (modelOverride && String(modelOverride).trim()) || cfg.selected_model || 'google/gemini-2.0-flash-exp:free';
-  const allModels = [...DEFAULT_OPENROUTER_MODELS, ...(cfg.custom_models || [])];
+  const configuredModels = cfg.custom_models || [];
+  const primaryModel = (modelOverride && String(modelOverride).trim()) || cfg.selected_model || (configuredModels[0]?.id || '');
+  if (!primaryModel) {
+    throw new Error('No AI model configured yet. Go to Settings → 🤖 AI MoM Compiler and add at least one model.');
+  }
   const fallbackFreeModels = cfg.auto_fallback_free
-    ? allModels.filter(m => m.is_free && m.id !== primaryModel).map(m => m.id)
+    ? configuredModels.filter(m => m.is_free && m.id !== primaryModel).map(m => m.id)
     : [];
   const tryModels = [primaryModel, ...fallbackFreeModels.slice(0, 3)];
 
@@ -7365,21 +7434,32 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
 // ==========================================
 // OPENROUTER AI SETTINGS & MONTHLY MOM COMPILER ENDPOINTS
 // ==========================================
+app.get('/api/ai-settings/openrouter-free-models', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Admin only.' });
+  }
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const freeModels = await fetchLiveOpenRouterFreeModels(forceRefresh);
+    res.json({ error: false, count: freeModels.length, models: freeModels });
+  } catch (err) {
+    res.status(502).json({ error: true, message: `Could not load live OpenRouter models: ${err.message}` });
+  }
+});
+
 app.get('/api/ai-settings', authMiddleware, async (req, res) => {
   try {
     const cfg = await getAiSettings();
-    const allModels = [
-      ...DEFAULT_OPENROUTER_MODELS,
-      ...(cfg.custom_models || []).filter(cm => !DEFAULT_OPENROUTER_MODELS.some(dm => dm.id === cm.id))
-    ];
-    // Non-admins only receive safe model list & enabled flag (never API key)
+    // Only return models that the admin actually configured
+    const configuredModels = cfg.custom_models || [];
+    // Non-admins only receive safe configured model list & enabled flag (never API key)
     if (!req.user.isStrictAdmin) {
       return res.json({
         error: false,
         aiSettings: {
           enabled: cfg.enabled && Boolean(cfg.api_key),
           selected_model: cfg.selected_model,
-          models: allModels
+          models: configuredModels
         }
       });
     }
@@ -7392,9 +7472,8 @@ app.get('/api/ai-settings', authMiddleware, async (req, res) => {
         has_api_key: Boolean(cfg.api_key),
         selected_model: cfg.selected_model,
         auto_fallback_free: cfg.auto_fallback_free,
-        custom_models: cfg.custom_models || [],
-        default_models: DEFAULT_OPENROUTER_MODELS,
-        models: allModels
+        custom_models: configuredModels,
+        models: configuredModels
       }
     });
   } catch (err) {
@@ -7448,15 +7527,16 @@ app.get('/api/meetings/monthly-report/ai-brief', authMiddleware, async (req, res
     const cache = await getAiMomCache();
     const key = `${month}__${wsKey}`;
     const aiCfg = await getAiSettings();
-    const allModels = [
-      ...DEFAULT_OPENROUTER_MODELS,
-      ...(aiCfg.custom_models || []).filter(cm => !DEFAULT_OPENROUTER_MODELS.some(dm => dm.id === cm.id))
-    ];
+    // Only show models configured by Admin in Settings!
+    const configuredModels = aiCfg.custom_models || [];
+    const compilerModels = configuredModels.length
+      ? configuredModels
+      : (aiCfg.selected_model ? [normalizeAiModel({ id: aiCfg.selected_model, label: aiCfg.selected_model })].filter(Boolean) : []);
     res.json({
       error: false,
       aiEnabled: Boolean(aiCfg.enabled && aiCfg.api_key),
       selectedModel: aiCfg.selected_model,
-      models: allModels,
+      models: compilerModels,
       brief: cache[key] || null
     });
   } catch (err) {

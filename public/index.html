@@ -2442,78 +2442,84 @@
                 </div>
               </div>
 
-              <!-- STEP 2: VISUAL MODEL PICKER CARDS -->
+              <!-- STEP 2: MY CONFIGURED AI MODELS (ONLY THESE APPEAR IN THE MoM COMPILER) -->
               <div class="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div class="font-bold text-slate-900 dark:text-white text-xs">Step 2 — Choose Your Default AI Model</div>
-                    <p class="text-[11px] text-slate-500">Click any card below to select it. Green cards are <strong>100% FREE ($0 billing)</strong>.</p>
+                    <div class="font-bold text-slate-900 dark:text-white text-xs">Step 2 — My Configured AI Models</div>
+                    <p class="text-[11px] text-slate-500"><strong>Only the models listed here</strong> will appear in the Monthly MoM Compiler dropdown. Click any card to set it as your default.</p>
                   </div>
                   <select id="ai-model-select" onchange="syncAiModelCardSelection()"
                     class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold text-[11px] text-slate-800 dark:text-white max-w-[240px]">
                   </select>
                 </div>
 
-                <!-- Interactive Model Cards Grid (Rendered by JS) -->
+                <!-- Interactive Configured Model Cards Grid (Rendered by JS) -->
                 <div id="ai-model-cards-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
 
                 <!-- Auto-Backup Toggle -->
                 <label class="flex items-start gap-2.5 p-3 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 cursor-pointer">
                   <input type="checkbox" id="ai-auto-fallback" checked class="rounded text-emerald-600 mt-0.5 w-4 h-4" />
                   <div>
-                    <span class="font-bold text-emerald-900 dark:text-emerald-200">🛡 Auto-Switch to Backup Free Model (Recommended)</span>
-                    <div class="text-[11px] text-slate-600 dark:text-slate-400">If your selected free model is temporarily busy or rate-limited, automatically try the next free model so your monthly brief still compiles smoothly.</div>
+                    <span class="font-bold text-emerald-900 dark:text-emerald-200">🛡 Auto-Switch to Backup Configured Free Model (Recommended)</span>
+                    <div class="text-[11px] text-slate-600 dark:text-slate-400">If your selected free model is temporarily busy or rate-limited, automatically try the next <strong>FREE ($0)</strong> model from your configured list above.</div>
                   </div>
                 </label>
               </div>
 
-              <!-- OPTIONAL: ADD CUSTOM AI MODELS (COLLAPSIBLE) -->
+              <!-- STEP 3: LIVE FREE ($0) MODELS AUTO-LOADED FROM OPENROUTER -->
+              <div class="p-4 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/15 border border-emerald-200 dark:border-emerald-900/60 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div class="font-bold text-emerald-950 dark:text-emerald-200 text-xs flex items-center gap-2">
+                      <span>🌐 Live FREE ($0) Models from OpenRouter</span>
+                      <span id="ai-live-free-count" class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">Loading...</span>
+                    </div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-400">Auto-loaded live from OpenRouter's active catalog (only currently working $0 models). Click <strong>+ Add</strong> on any model to add it to your configured list above.</p>
+                  </div>
+                  <button type="button" id="btn-refresh-live-free" onclick="loadLiveOpenRouterFreeModels(true)"
+                    class="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-emerald-50 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+                    🔄 Refresh Live Free List
+                  </button>
+                </div>
+
+                <input type="text" id="ai-live-free-search" oninput="renderLiveOpenRouterFreeModels()" autocomplete="off"
+                  placeholder="🔍 Search live free models (e.g. llama, gemma, qwen, deepseek, mistral, openrouter/free)..."
+                  class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs" />
+
+                <div id="ai-live-free-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1"></div>
+              </div>
+
+              <!-- OPTIONAL: ADD ANY CUSTOM MODEL MANUALLY (COLLAPSIBLE) -->
               <details id="ai-custom-models-drawer" class="rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 overflow-hidden">
                 <summary class="px-4 py-3 cursor-pointer font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between hover:bg-slate-100/70 dark:hover:bg-slate-800/60 select-none">
-                  <span>➕ Optional: Add More AI Models (Any Free or Paid OpenRouter Model)</span>
+                  <span>➕ Optional: Add Any Paid / Custom Model Manually</span>
                   <span class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">Expand / Collapse ▾</span>
                 </summary>
                 <div class="p-4 pt-2 border-t border-slate-200 dark:border-slate-700 space-y-3">
                   <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                    <span>Paste any model ID from OpenRouter (models ending in <code class="font-mono text-emerald-700 font-bold">:free</code> have $0 cost).</span>
-                    <a href="https://openrouter.ai/models?max_price=0" target="_blank" rel="noopener" class="text-indigo-600 hover:underline font-semibold">
-                      Browse Free OpenRouter Models ↗
+                    <span>Paste any OpenRouter model ID (e.g. <code class="font-mono text-indigo-600">qwen/qwen-2.5-72b-instruct</code> or <code class="font-mono text-indigo-600">openai/gpt-4o-mini</code>). Models ending in <code class="font-mono text-emerald-700 font-bold">:free</code> are automatically tagged FREE ($0).</span>
+                    <a href="https://openrouter.ai/models" target="_blank" rel="noopener" class="text-indigo-600 hover:underline font-semibold">
+                      Browse All OpenRouter Models ↗
                     </a>
-                  </div>
-
-                  <!-- Quick-Fill Example Chips -->
-                  <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
-                    <span class="font-bold text-slate-400 uppercase">Quick Examples:</span>
-                    <button type="button" onclick="prefillCustomAiModel('nvidia/llama-3.1-nemotron-70b-instruct:free', 'Nemotron 70B (Free)', true)"
-                      class="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 font-semibold">
-                      + Nemotron 70B (Free)
-                    </button>
-                    <button type="button" onclick="prefillCustomAiModel('google/gemma-3-27b-it:free', 'Gemma 3 27B (Free)', true)"
-                      class="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 font-semibold">
-                      + Gemma 3 27B (Free)
-                    </button>
-                    <button type="button" onclick="prefillCustomAiModel('google/gemini-2.5-pro', 'Gemini 2.5 Pro (Paid)', false)"
-                      class="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 font-semibold">
-                      + Gemini 2.5 Pro (Paid)
-                    </button>
                   </div>
 
                   <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
                     <div class="sm:col-span-5">
                       <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">OpenRouter Model ID *</label>
                       <input type="text" id="ai-custom-model-id" name="custom_ai_model_slug" autocomplete="off" spellcheck="false"
-                        placeholder="provider/model-name:free"
+                        placeholder="provider/model-name"
                         class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-mono text-xs" />
                     </div>
                     <div class="sm:col-span-4">
                       <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Friendly Name</label>
                       <input type="text" id="ai-custom-model-label" name="custom_ai_model_name" autocomplete="off"
-                        placeholder="e.g. Nemotron 70B (Free)"
+                        placeholder="e.g. Qwen 2.5 72B"
                         class="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-xs" />
                     </div>
                     <div class="sm:col-span-3 flex items-center justify-between gap-2">
                       <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-700 dark:text-emerald-400">
-                        <input type="checkbox" id="ai-custom-model-free" checked class="rounded text-emerald-600" />
+                        <input type="checkbox" id="ai-custom-model-free" class="rounded text-emerald-600" />
                         <span>Free ($0)</span>
                       </label>
                       <button type="button" onclick="addCustomAiModel()"

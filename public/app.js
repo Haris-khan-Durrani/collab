@@ -5796,8 +5796,12 @@ window.loadEmailSettings = async function() {
 
     if (aiRes && aiRes.aiSettings) {
       const ai = aiRes.aiSettings;
-      aiDefaultModelsCache = ai.default_models || [];
-      aiCustomModelsDraft = Array.isArray(ai.custom_models) ? ai.custom_models.map(m => ({ ...m })) : [];
+      aiCustomModelsDraft = Array.isArray(ai.custom_models)
+        ? ai.custom_models.map(m => {
+            const freeFlag = isAiModelFree(m);
+            return { id: m.id, label: m.label || m.id, is_free: freeFlag, free: freeFlag };
+          })
+        : [];
       const enEl = document.getElementById('ai-enabled');
       if (enEl) enEl.checked = Boolean(ai.enabled);
       const fbEl = document.getElementById('ai-auto-fallback');
@@ -5807,9 +5811,10 @@ window.loadEmailSettings = async function() {
       const urlEl = document.getElementById('ai-base-url');
       if (urlEl) urlEl.value = ai.base_url || 'https://openrouter.ai/api/v1/chat/completions';
 
-      renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], ai.selected_model);
-      renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], ai.selected_model);
+      renderAiModelSelect('ai-model-select', aiCustomModelsDraft, ai.selected_model);
+      renderAiModelCards(aiCustomModelsDraft, ai.selected_model);
       renderAiCustomModelsList();
+      loadLiveOpenRouterFreeModels(false);
       // Guard against browser password-manager autofill populating the custom model input
       const cmIdEl = document.getElementById('ai-custom-model-id');
       if (cmIdEl && cmIdEl.value && cmIdEl.value.includes('@')) cmIdEl.value = '';
@@ -5870,51 +5875,58 @@ window.switchSettingsSubtab = function(subtab) {
 // ============================================================================
 // OPENROUTER AI SETTINGS & MONTHLY MoM COMPILER
 // ============================================================================
-let aiDefaultModelsCache = [];
 let aiCustomModelsDraft = [];
+let aiLiveFreeModelsCache = [];
 let lastCompiledAiBrief = null;
 
-const AI_MODEL_HINTS = {
-  'google/gemini-2.0-flash-exp:free': 'Recommended • Fastest & crispest monthly executive briefs',
-  'meta-llama/llama-3.3-70b-instruct:free': 'Strong executive writing & deep context analysis',
-  'deepseek/deepseek-chat-v3-0324:free': 'Great reasoning for execution gaps & improvements',
-  'qwen/qwen-2.5-72b-instruct:free': 'Clean structured bullet-point summaries',
-  'mistralai/mistral-small-3.1-24b-instruct:free': 'Fast & reliable lightweight backup model',
-  'google/gemini-2.5-flash': 'Ultra-fast paid model (very low cost per brief)',
-  'openai/gpt-4o-mini': 'Balanced OpenAI model (requires OpenRouter credits)',
-  'anthropic/claude-3.5-haiku': 'Polished executive tone (requires OpenRouter credits)'
-};
+function isAiModelFree(m) {
+  if (!m) return false;
+  const id = String(m.id || '').trim();
+  return Boolean(m.is_free || m.free || id.endsWith(':free') || id === 'openrouter/free');
+}
 
 function renderAiModelCards(models, selectedId) {
   const grid = document.getElementById('ai-model-cards-grid');
   if (!grid) return;
   const list = Array.isArray(models) ? models : [];
-  const uniqueMap = new Map();
-  list.forEach(m => { if (m && m.id && !uniqueMap.has(m.id)) uniqueMap.set(m.id, m); });
-  const all = Array.from(uniqueMap.values());
-  const activeId = selectedId || document.getElementById('ai-model-select')?.value || (all[0]?.id || '');
+  if (!list.length) {
+    grid.innerHTML = `
+      <div class="sm:col-span-2 lg:col-span-3 p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-600 bg-white/70 dark:bg-slate-800/60 text-center text-xs text-slate-500">
+        No AI models configured yet. Click <strong>+ Add</strong> on any <strong>Live FREE ($0)</strong> model below, or add a custom model manually.
+      </div>
+    `;
+    return;
+  }
+  const activeId = selectedId || document.getElementById('ai-model-select')?.value || (list[0]?.id || '');
 
-  grid.innerHTML = all.map(m => {
-    const isFree = Boolean(m.free) || String(m.id).includes(':free');
+  grid.innerHTML = list.map((m, idx) => {
+    const isFree = isAiModelFree(m);
     const isSelected = m.id === activeId;
-    const hint = AI_MODEL_HINTS[m.id] || (isFree ? 'Custom FREE ($0) OpenRouter model' : 'Custom OpenRouter model');
     const cardCls = isSelected
       ? (isFree
           ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-2 border-emerald-500 shadow-sm'
           : 'bg-indigo-50/90 dark:bg-indigo-950/40 border-2 border-indigo-500 shadow-sm')
       : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-300';
     return `
-      <button type="button" onclick="selectAiModelCard('${escapeHtml(m.id).replace(/'/g, "\\'")}')"
-        class="text-left p-3 rounded-xl transition ${cardCls}">
+      <div onclick="selectAiModelCard('${escapeHtml(m.id).replace(/'/g, "\\'")}')"
+        class="cursor-pointer text-left p-3 rounded-xl transition ${cardCls}">
         <div class="flex items-center justify-between gap-1.5 mb-1">
           <span class="font-bold text-slate-900 dark:text-white text-[11px] truncate">${escapeHtml(m.label || m.id)}</span>
           <span class="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${isFree ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-700'}">
             ${isFree ? 'FREE $0' : 'PAID'}
           </span>
         </div>
-        <div class="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">${escapeHtml(hint)}</div>
-        ${isSelected ? `<div class="mt-1.5 text-[10px] font-bold ${isFree ? 'text-emerald-700 dark:text-emerald-300' : 'text-indigo-700 dark:text-indigo-300'}">✓ Selected</div>` : ''}
-      </button>
+        <div class="font-mono text-[10px] text-slate-400 truncate">${escapeHtml(m.id)}</div>
+        <div class="mt-2 flex items-center justify-between gap-2">
+          <span class="text-[10px] font-bold ${isSelected ? (isFree ? 'text-emerald-700 dark:text-emerald-300' : 'text-indigo-700 dark:text-indigo-300') : 'text-slate-400'}">
+            ${isSelected ? '✓ Default Model' : 'Click to set default'}
+          </span>
+          <button type="button" onclick="event.stopPropagation(); removeCustomAiModel(${idx})"
+            class="text-[10px] font-bold text-red-500 hover:text-red-700">
+            Remove
+          </button>
+        </div>
+      </div>
     `;
   }).join('');
 }
@@ -5922,12 +5934,12 @@ function renderAiModelCards(models, selectedId) {
 window.selectAiModelCard = function(modelId) {
   const sel = document.getElementById('ai-model-select');
   if (sel) sel.value = modelId;
-  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], modelId);
+  renderAiModelCards(aiCustomModelsDraft, modelId);
 };
 
 window.syncAiModelCardSelection = function() {
   const sel = document.getElementById('ai-model-select');
-  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], sel?.value || '');
+  renderAiModelCards(aiCustomModelsDraft, sel?.value || '');
 };
 
 window.toggleAiKeyVisibility = function() {
@@ -5943,13 +5955,78 @@ window.toggleAiKeyVisibility = function() {
   }
 };
 
-window.prefillCustomAiModel = function(id, label, isFree) {
-  const idEl = document.getElementById('ai-custom-model-id');
-  const labelEl = document.getElementById('ai-custom-model-label');
-  const freeEl = document.getElementById('ai-custom-model-free');
-  if (idEl) idEl.value = id;
-  if (labelEl) labelEl.value = label;
-  if (freeEl) freeEl.checked = Boolean(isFree);
+window.loadLiveOpenRouterFreeModels = async function(forceRefresh = false) {
+  const listEl = document.getElementById('ai-live-free-list');
+  const countEl = document.getElementById('ai-live-free-count');
+  const btn = document.getElementById('btn-refresh-live-free');
+  if (!listEl) return;
+  if (!forceRefresh && aiLiveFreeModelsCache.length) {
+    renderLiveOpenRouterFreeModels();
+    return;
+  }
+  if (countEl) countEl.textContent = 'Loading...';
+  if (btn) btn.disabled = true;
+  listEl.innerHTML = `<div class="sm:col-span-2 py-4 text-center text-xs text-slate-500">⏳ Fetching live $0 FREE models from OpenRouter...</div>`;
+  try {
+    const res = await apiFetch(`/api/ai-settings/openrouter-free-models${forceRefresh ? '?refresh=1' : ''}`);
+    aiLiveFreeModelsCache = Array.isArray(res.models) ? res.models : [];
+    if (countEl) countEl.textContent = `${aiLiveFreeModelsCache.length} Live Free Models`;
+    renderLiveOpenRouterFreeModels();
+  } catch (err) {
+    if (countEl) countEl.textContent = 'Offline';
+    listEl.innerHTML = `<div class="sm:col-span-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+window.renderLiveOpenRouterFreeModels = function() {
+  const listEl = document.getElementById('ai-live-free-list');
+  if (!listEl) return;
+  const q = (document.getElementById('ai-live-free-search')?.value || '').trim().toLowerCase();
+  const filtered = aiLiveFreeModelsCache.filter(m =>
+    !q || String(m.label || '').toLowerCase().includes(q) || String(m.id || '').toLowerCase().includes(q)
+  );
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="sm:col-span-2 py-4 text-center text-xs text-slate-400">No live free models match "${escapeHtml(q)}".</div>`;
+    return;
+  }
+  const configuredIds = new Set(aiCustomModelsDraft.map(m => m.id));
+  listEl.innerHTML = filtered.slice(0, 40).map(m => {
+    const added = configuredIds.has(m.id);
+    const ctxK = m.context_length ? `${Math.round(m.context_length / 1000)}K ctx` : '';
+    return `
+      <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-200/80 dark:border-slate-700">
+        <div class="min-w-0">
+          <div class="font-bold text-slate-900 dark:text-white text-[11px] truncate">${escapeHtml(m.label || m.id)}</div>
+          <div class="font-mono text-[10px] text-slate-400 truncate">${escapeHtml(m.id)} ${ctxK ? `• ${ctxK}` : ''}</div>
+        </div>
+        ${added
+          ? `<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">✓ Added</span>`
+          : `<button type="button" onclick="addLiveFreeAiModel('${escapeHtml(m.id).replace(/'/g, "\\'")}')"
+               class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold shrink-0">
+               + Add
+             </button>`}
+      </div>
+    `;
+  }).join('');
+};
+
+window.addLiveFreeAiModel = function(modelId) {
+  const found = aiLiveFreeModelsCache.find(m => m.id === modelId);
+  if (!found) return;
+  if (aiCustomModelsDraft.some(m => m.id === found.id)) {
+    showToast('Already in your configured models.');
+    return;
+  }
+  aiCustomModelsDraft.push({ id: found.id, label: found.label, is_free: true, free: true });
+  const currentSel = document.getElementById('ai-model-select')?.value || found.id;
+  const nextSel = aiCustomModelsDraft.length === 1 ? found.id : currentSel;
+  renderAiModelSelect('ai-model-select', aiCustomModelsDraft, nextSel);
+  renderAiModelCards(aiCustomModelsDraft, nextSel);
+  renderAiCustomModelsList();
+  renderLiveOpenRouterFreeModels();
+  showToast(`Added "${found.label}"! Click "Save AI Settings" or "Save & Test Connection".`);
 };
 
 function renderAiModelSelect(selectId, models, selectedId) {
@@ -5961,22 +6038,22 @@ function renderAiModelSelect(selectId, models, selectedId) {
     if (m && m.id && !uniqueMap.has(m.id)) uniqueMap.set(m.id, m);
   });
   const all = Array.from(uniqueMap.values());
-  const freeModels = all.filter(m => m.free || String(m.id).includes(':free'));
-  const paidModels = all.filter(m => !(m.free || String(m.id).includes(':free')));
+  const freeModels = all.filter(m => isAiModelFree(m));
+  const paidModels = all.filter(m => !isAiModelFree(m));
 
   let html = '';
   if (freeModels.length) {
-    html += `<optgroup label="💚 FREE OpenRouter Models ($0 Billing)">` +
+    html += `<optgroup label="💚 Configured FREE Models ($0)">` +
       freeModels.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join('') +
       `</optgroup>`;
   }
   if (paidModels.length) {
-    html += `<optgroup label="⚡ Low-Cost / Custom Models">` +
+    html += `<optgroup label="⚡ Configured Paid / Custom Models">` +
       paidModels.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join('') +
       `</optgroup>`;
   }
   if (!html) {
-    html = `<option value="google/gemini-2.0-flash-exp:free">Gemini 2.0 Flash (FREE)</option>`;
+    html = `<option value="">No AI models configured yet</option>`;
   }
   sel.innerHTML = html;
   if (selectedId && uniqueMap.has(selectedId)) {
@@ -5990,21 +6067,24 @@ function renderAiCustomModelsList() {
   const box = document.getElementById('ai-custom-models-list');
   if (!box) return;
   if (!aiCustomModelsDraft.length) {
-    box.innerHTML = `<div class="text-[11px] text-slate-400 italic">No custom models added yet. Pre-loaded free &amp; low-cost models are already available in the dropdown above.</div>`;
+    box.innerHTML = `<div class="text-[11px] text-slate-400 italic">No models configured yet. Add any live FREE ($0) model above or paste a custom model ID here.</div>`;
     return;
   }
-  box.innerHTML = aiCustomModelsDraft.map((m, idx) => `
-    <div class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-      <div class="min-w-0">
-        <span class="font-bold text-slate-800 dark:text-white">${escapeHtml(m.label || m.id)}</span>
-        <span class="ml-1.5 font-mono text-[10px] text-slate-400">${escapeHtml(m.id)}</span>
-        <span class="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${m.free ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}">
-          ${m.free ? 'FREE $0' : 'PAID'}
-        </span>
+  box.innerHTML = aiCustomModelsDraft.map((m, idx) => {
+    const isFree = isAiModelFree(m);
+    return `
+      <div class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        <div class="min-w-0">
+          <span class="font-bold text-slate-800 dark:text-white">${escapeHtml(m.label || m.id)}</span>
+          <span class="ml-1.5 font-mono text-[10px] text-slate-400">${escapeHtml(m.id)}</span>
+          <span class="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${isFree ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}">
+            ${isFree ? 'FREE $0' : 'PAID'}
+          </span>
+        </div>
+        <button type="button" onclick="removeCustomAiModel(${idx})" class="text-red-500 hover:text-red-700 font-bold text-[11px]">Remove</button>
       </div>
-      <button type="button" onclick="removeCustomAiModel(${idx})" class="text-red-500 hover:text-red-700 font-bold text-[11px]">Remove</button>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 window.addCustomAiModel = function() {
@@ -6013,30 +6093,33 @@ window.addCustomAiModel = function() {
   const freeEl = document.getElementById('ai-custom-model-free');
   const id = (idEl?.value || '').trim();
   if (!id || !id.includes('/')) {
-    showToast('Enter a valid OpenRouter Model ID like provider/model-name:free', 'error');
+    showToast('Enter a valid OpenRouter Model ID like qwen/qwen-2.5-72b-instruct', 'error');
     return;
   }
   const label = (labelEl?.value || '').trim() || id;
-  const isFree = Boolean(freeEl?.checked) || id.includes(':free');
-  if (aiCustomModelsDraft.some(m => m.id === id) || aiDefaultModelsCache.some(m => m.id === id)) {
-    showToast('This model is already in the list.', 'error');
+  const isFree = Boolean(freeEl?.checked) || id.endsWith(':free') || id === 'openrouter/free';
+  if (aiCustomModelsDraft.some(m => m.id === id)) {
+    showToast('This model is already in your configured list.', 'error');
     return;
   }
-  aiCustomModelsDraft.push({ id, label, free: isFree });
+  aiCustomModelsDraft.push({ id, label, is_free: isFree, free: isFree });
   if (idEl) idEl.value = '';
   if (labelEl) labelEl.value = '';
-  renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], id);
-  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], id);
+  renderAiModelSelect('ai-model-select', aiCustomModelsDraft, id);
+  renderAiModelCards(aiCustomModelsDraft, id);
   renderAiCustomModelsList();
-  showToast(`Added "${label}". Click "Save AI Settings" to persist.`);
+  renderLiveOpenRouterFreeModels();
+  showToast(`Added "${label}". Click "Save AI Settings" or "Save & Test Connection".`);
 };
 
 window.removeCustomAiModel = function(idx) {
   aiCustomModelsDraft.splice(idx, 1);
   const currentSel = document.getElementById('ai-model-select')?.value || '';
-  renderAiModelSelect('ai-model-select', [...aiDefaultModelsCache, ...aiCustomModelsDraft], currentSel);
-  renderAiModelCards([...aiDefaultModelsCache, ...aiCustomModelsDraft], currentSel);
+  const nextSel = aiCustomModelsDraft.some(m => m.id === currentSel) ? currentSel : (aiCustomModelsDraft[0]?.id || '');
+  renderAiModelSelect('ai-model-select', aiCustomModelsDraft, nextSel);
+  renderAiModelCards(aiCustomModelsDraft, nextSel);
   renderAiCustomModelsList();
+  renderLiveOpenRouterFreeModels();
 };
 
 window.testOpenRouterAi = async function() {
