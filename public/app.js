@@ -1505,20 +1505,37 @@ function renderTasksViews() {
   }
 
   const kanbanContainer = document.getElementById('tasks-view-kanban');
+  const KANBAN_PAGE_SIZE = 10;
+  state.kanbanColLimits = state.kanbanColLimits || {};
+
+  // Preserve scroll positions per column & horizontal board scroll on re-render
+  const prevBoardScrollLeft = kanbanContainer.scrollLeft || 0;
+  const prevColScrolls = {};
+  kanbanContainer.querySelectorAll('[data-kanban-col-scroll]').forEach(el => {
+    prevColScrolls[el.dataset.kanbanColScroll] = el.scrollTop || 0;
+  });
+
   kanbanContainer.innerHTML = state.meta.statuses.map(st => {
     const colTasks = filtered.filter(t => Number(t.status_id) === Number(st.id));
+    const limit = state.kanbanColLimits[st.id] || KANBAN_PAGE_SIZE;
+    const visibleTasks = colTasks.slice(0, limit);
+    const remaining = Math.max(0, colTasks.length - visibleTasks.length);
+    const nextBatch = Math.min(KANBAN_PAGE_SIZE, remaining);
+
     return `
-      <div class="min-w-[275px] flex-1 max-w-[340px] shrink-0 bg-slate-100/80 dark:bg-slate-800/60 rounded-xl p-3.5 border border-slate-200 dark:border-slate-700">
-        <div class="flex items-center justify-between mb-3 px-1">
+      <div class="w-[295px] sm:w-[305px] shrink-0 h-full flex flex-col bg-slate-100/80 dark:bg-slate-800/60 rounded-xl p-3 border border-slate-200 dark:border-slate-700">
+        <div class="flex items-center justify-between mb-2.5 px-1 pb-2 border-b border-slate-200/70 dark:border-slate-700/70 shrink-0">
           <span class="px-2.5 py-0.5 rounded text-xs font-semibold border ${badgeClass(st.color)}">${st.title}</span>
-          <span class="text-xs font-bold text-slate-500">${colTasks.length}</span>
+          <span class="text-[11px] font-bold text-slate-500">
+            ${remaining > 0 ? `<span class="text-blue-600 dark:text-blue-400">${visibleTasks.length}</span> / ${colTasks.length}` : colTasks.length}
+          </span>
         </div>
-        <div class="space-y-2.5">
-          ${colTasks.map(t => {
+        <div data-kanban-col-scroll="${st.id}" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-1 space-y-2.5">
+          ${visibleTasks.map(t => {
             const userNames = (t.users || []).map(u => u.first_name).join(', ');
             const urg = getCardUrgencyStyle(t.due_date, t.status_title, t.completion_percentage);
             return `
-              <div class="p-3.5 rounded-lg border shadow-xs space-y-2 ${urg.cardCls}">
+              <div class="p-3 rounded-lg border shadow-xs space-y-2 ${urg.cardCls}">
                 <div class="flex items-start justify-between gap-2">
                   <button onclick="openDiscussionModal('task', ${t.id})" class="font-semibold text-xs text-slate-900 dark:text-white hover:text-blue-600 text-left">
                     ${t.title}
@@ -1543,12 +1560,55 @@ function renderTasksViews() {
                 </div>
               </div>
             `;
-          }).join('') || `<p class="text-xs text-slate-400 text-center py-4">No tasks</p>`}
+          }).join('') || `<p class="text-xs text-slate-400 text-center py-6">No tasks</p>`}
+          ${remaining > 0 ? `
+            <div class="pt-1 pb-1 flex items-center gap-1.5">
+              <button type="button" onclick="loadMoreKanbanCol(${st.id})"
+                class="flex-1 py-2 px-3 rounded-lg bg-white dark:bg-slate-900 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-[11px] font-semibold text-blue-600 dark:text-blue-400 transition">
+                Load More (+${nextBatch} of ${remaining} left)
+              </button>
+              <button type="button" onclick="showAllKanbanCol(${st.id}, ${colTasks.length})"
+                class="py-2 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-700/70 hover:bg-slate-200 dark:hover:bg-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 transition whitespace-nowrap">
+                All
+              </button>
+            </div>
+          ` : (colTasks.length > KANBAN_PAGE_SIZE ? `
+            <div class="pt-1 pb-1 text-center">
+              <button type="button" onclick="collapseKanbanCol(${st.id})"
+                class="text-[10px] font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                ↑ Show fewer (top ${KANBAN_PAGE_SIZE})
+              </button>
+            </div>
+          ` : '')}
         </div>
       </div>
     `;
   }).join('');
+
+  kanbanContainer.scrollLeft = prevBoardScrollLeft;
+  kanbanContainer.querySelectorAll('[data-kanban-col-scroll]').forEach(el => {
+    const savedTop = prevColScrolls[el.dataset.kanbanColScroll];
+    if (savedTop) el.scrollTop = savedTop;
+  });
 }
+
+window.loadMoreKanbanCol = function(statusId) {
+  state.kanbanColLimits = state.kanbanColLimits || {};
+  state.kanbanColLimits[statusId] = (state.kanbanColLimits[statusId] || 10) + 10;
+  renderTasksTable();
+};
+
+window.showAllKanbanCol = function(statusId, totalCount) {
+  state.kanbanColLimits = state.kanbanColLimits || {};
+  state.kanbanColLimits[statusId] = Math.max(totalCount || 500, 500);
+  renderTasksTable();
+};
+
+window.collapseKanbanCol = function(statusId) {
+  state.kanbanColLimits = state.kanbanColLimits || {};
+  state.kanbanColLimits[statusId] = 10;
+  renderTasksTable();
+};
 
 window.quickUpdateTaskStatus = async function(taskId, newStatusId) {
   try {
@@ -1870,8 +1930,62 @@ function renderWeeklyMeetingsCalendar() {
     const dStr = localDateStr(d);
     const isToday = dStr === todayStr;
     const isPast = dStr < todayStr;
-    const dayMeetings = (state.meetings || [])
-      .filter(m => String(m.start_date_time).substring(0, 10) === dStr)
+    const realDayMeetings = (state.meetings || [])
+      .filter(m => String(m.start_date_time).substring(0, 10) === dStr);
+
+    // Auto-project active recurring meetings across the whole year (until postponed, deleted, or stopped)
+    const projectedDayMeetings = [];
+    if (dStr >= todayStr) {
+      const existingTitles = new Set(realDayMeetings.map(m => String(m.title || '').trim().toLowerCase()));
+      const calCfg = state.holidayCalendar || {};
+      const offDays = Array.isArray(calCfg.weekly_off_days) ? calCfg.weekly_off_days.map(Number) : [];
+      const holidays = new Set((calCfg.holidays || []).map(h => String(h.date || h).substring(0, 10)));
+      const dayIsOff = Boolean(calCfg.pause_recurring_meetings) && (offDays.includes(d.getDay()) || holidays.has(dStr));
+
+      if (!dayIsOff) {
+        (state.meetingRecurringRules || []).forEach(rule => {
+          if (!rule || !rule.is_active) return;
+          const titleKey = String(rule.title || '').trim().toLowerCase();
+          if (existingTitles.has(titleKey)) return;
+          const excluded = Array.isArray(rule.excluded_dates) ? rule.excluded_dates : [];
+          if (excluded.includes(dStr)) return;
+
+          const anchorStr = String(rule.starts_from || rule.last_generated_date || todayStr).substring(0, 10);
+          if (dStr < anchorStr) return;
+          const anchorDt = new Date(anchorStr + 'T12:00:00Z');
+          const candDt = new Date(dStr + 'T12:00:00Z');
+          const diffDays = Math.round((candDt - anchorDt) / 86400000);
+          const freq = rule.frequency || 'weekly';
+
+          let matches = false;
+          if (freq === 'daily') matches = diffDays >= 0;
+          else if (freq === 'weekly') matches = diffDays >= 0 && diffDays % 7 === 0;
+          else if (freq === 'biweekly') matches = diffDays >= 0 && diffDays % 14 === 0;
+          else if (freq === 'monthly') matches = candDt.getUTCDate() === anchorDt.getUTCDate();
+          else if (freq === 'yearly') matches = candDt.getUTCDate() === anchorDt.getUTCDate() && candDt.getUTCMonth() === anchorDt.getUTCMonth();
+
+          if (matches) {
+            const stT = String(rule.start_time || '10:00').substring(0, 5);
+            const enT = String(rule.end_time || '11:00').substring(0, 5);
+            projectedDayMeetings.push({
+              id: `proj_${rule.id}_${dStr}`,
+              is_projected: true,
+              recurring_rule_id: rule.id,
+              is_recurring: true,
+              recurring_frequency: freq,
+              title: rule.title,
+              start_date_time: `${dStr} ${stT}:00`,
+              end_date_time: `${dStr} ${enT}:00`,
+              users: (rule.user_ids || []).map(uid => ({ id: uid })),
+              guests: rule.guests || [],
+              meeting_status: 'scheduled'
+            });
+          }
+        });
+      }
+    }
+
+    const dayMeetings = [...realDayMeetings, ...projectedDayMeetings]
       .sort((a, b) => String(a.start_date_time).localeCompare(String(b.start_date_time)));
 
     const cards = dayMeetings.map(m => {
@@ -1906,6 +2020,20 @@ function renderWeeklyMeetingsCalendar() {
       const attLine = (att.marked || att.guests_marked)
         ? `<div class="text-[10px] font-semibold text-slate-600 dark:text-slate-300">👥 ${(att.present || 0) + (att.late || 0)}/${att.total || 0} team${att.guests_total ? ` • 🎟️ ${att.guests_present || 0}/${att.guests_total} guests` : ''}</div>`
         : `<div class="text-[10px] text-slate-500">👥 ${(m.users || []).length} team${(m.guests || []).length ? ` • 🎟️ ${(m.guests || []).length} guests` : ''}</div>`;
+
+      if (m.is_projected) {
+        return `
+          <div class="p-2.5 rounded-lg border border-dashed border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-1">
+            <div class="flex items-center justify-between gap-1">
+              <span class="font-mono text-[11px] font-bold text-slate-700 dark:text-slate-200">${st} – ${en}</span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 text-[9px] font-bold">🔁 AUTO</span>
+            </div>
+            <div class="text-xs font-bold leading-snug text-slate-800 dark:text-slate-100">${escapeHtml(m.title)}</div>
+            <div class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">🔁 ${escapeHtml(m.recurring_frequency)} • Auto-aligned</div>
+            <div class="text-[10px] text-slate-500">👥 ${(m.users || []).length} team${(m.guests || []).length ? ` • 🎟️ ${(m.guests || []).length} guests` : ''}</div>
+          </div>
+        `;
+      }
 
       return `
         <div class="p-2.5 rounded-lg border ${cls} space-y-1">
@@ -2397,7 +2525,16 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
     if (submitBtn) submitBtn.textContent = 'Save Changes';
     if (editNotifyBox) editNotifyBox.classList.remove('hidden');
     if (createNotifyWrap) createNotifyWrap.classList.add('hidden');
-    if (seriesWrap) seriesWrap.classList.toggle('hidden', !m.recurring_rule_id);
+    const hasMatchingRule = Boolean(m.recurring_rule_id) ||
+      (state.meetingRecurringRules || []).some(r => r.is_active && String(r.title || '').trim().toLowerCase() === String(m.title || '').trim().toLowerCase());
+    if (seriesWrap) seriesWrap.classList.toggle('hidden', !hasMatchingRule);
+    state.editingMeetingOrig = {
+      id: m.id,
+      title: m.title || '',
+      start_time: String(m.start_date_time || '').substring(11, 16) || '10:00',
+      end_time: String(m.end_date_time || '').substring(11, 16) || '11:00',
+      isSeries: hasMatchingRule
+    };
     const silentRadio = document.querySelector('input[name="mt_edit_notify_mode"][value="none"]');
     if (silentRadio) silentRadio.checked = true;
 
@@ -6347,6 +6484,382 @@ window.copyMonthlyAiBrief = async function() {
   }
 };
 
+window.printMonthlyExecutiveReport = function() {
+  const data = lastMonthlyReportData;
+  if (!data) {
+    showToast('Report data is still loading. Please try again in a moment.', 'error');
+    return;
+  }
+
+  const monthInput = document.getElementById('mom-report-month');
+  const month = (monthInput && monthInput.value) ? monthInput.value : new Date().toISOString().substring(0, 7);
+  let monthLabel = month;
+  try {
+    const [y, m] = month.split('-').map(Number);
+    if (y && m) monthLabel = new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  } catch {}
+
+  const wsName = state.selectedWorkspace === 'all'
+    ? 'All Workspaces (Company-Wide)'
+    : (state.meta?.workspaces?.find(w => String(w.id) === String(state.selectedWorkspace))?.title || 'Workspace');
+  const preparedBy = state.user ? `${state.user.first_name || ''} ${state.user.last_name || ''}`.trim() : 'Admin';
+  const generatedAt = new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  const k = data.kpis || {};
+  const digest = data.momDigest || [];
+  const highlightsItems = digest.filter(d => d.mom_highlights && d.mom_highlights.trim());
+  const scList = data.memberAttendanceScorecard || [];
+  const gList = data.guestAttendanceScorecard || [];
+  const brief = (lastCompiledAiBrief && lastCompiledAiBrief.month === month) ? lastCompiledAiBrief : null;
+
+  const esc = (v) => escapeHtml(String(v ?? ''));
+  const nl2br = (v) => esc(v).replace(/\n/g, '<br>');
+
+  const renderBullets = (arr, emptyMsg) => {
+    if (!Array.isArray(arr) || !arr.length) return `<li class="muted">${esc(emptyMsg)}</li>`;
+    return arr.map(item => `<li>${esc(item)}</li>`).join('');
+  };
+
+  const aiBriefHtml = brief ? `
+    <section class="section">
+      <div class="sec-head">
+        <div>
+          <h2>1. AI Executive Monthly MoM Brief</h2>
+          <div class="sub">Model: ${esc(brief.model_used || 'OpenRouter')} &bull; Analyzed ${brief.meetings_analyzed || 0} meetings &amp; ${brief.tasks_analyzed || 0} tasks</div>
+        </div>
+        <span class="score-pill ${brief.track_score >= 80 ? 'pill-green' : brief.track_score >= 55 ? 'pill-amber' : 'pill-red'}">
+          ${Number(brief.track_score || 0)}% &bull; ${esc(brief.track_status || 'On Track')}
+        </span>
+      </div>
+      <div class="summary-box">
+        <div class="box-label">Executive Summary</div>
+        <p>${nl2br(brief.executive_summary || '')}</p>
+      </div>
+      <div class="quad-grid">
+        <div class="quad q-blue">
+          <h3>Whole-Month Discussions</h3>
+          <ul>${renderBullets(brief.key_discussions, 'No discussion themes recorded.')}</ul>
+        </div>
+        <div class="quad q-green">
+          <h3>What's Been Done (Executed)</h3>
+          <ul>${renderBullets(brief.accomplishments_done, 'No completed items identified.')}</ul>
+        </div>
+        <div class="quad q-amber">
+          <h3>Pending &amp; Execution Gaps</h3>
+          <ul>${renderBullets(brief.pending_and_gaps, 'No major gaps detected.')}</ul>
+        </div>
+        <div class="quad q-purple">
+          <h3>Improvements to Stay on Track</h3>
+          <ul>${renderBullets(brief.improvements_and_roadmap, 'No improvements listed.')}</ul>
+        </div>
+      </div>
+    </section>
+  ` : '';
+
+  const attendanceRows = scList.length
+    ? scList.map(u => {
+        const rateCls = u.attendance_rate >= 85 ? 'c-green' : u.attendance_rate >= 60 ? 'c-amber' : 'c-red';
+        return `
+          <tr>
+            <td><strong>${esc(u.name)}</strong></td>
+            <td class="num">${u.invited}</td>
+            <td class="num c-green"><strong>${(u.present || 0) + (u.late || 0)}</strong></td>
+            <td class="num c-red"><strong>${u.absent || 0}</strong></td>
+            <td class="num ${rateCls}"><strong>${u.attendance_rate}%</strong></td>
+          </tr>`;
+      }).join('')
+    : `<tr><td colspan="5" class="muted center">No team attendance recorded for ${esc(monthLabel)}.</td></tr>`;
+
+  const guestSectionHtml = gList.length ? `
+    <div style="margin-top:14px;">
+      <h3 class="sub-h3">External Guest Appearances (${k.totalGuestsAttended || 0} / ${k.totalGuestsInvited || 0} Attended)</h3>
+      <table>
+        <thead>
+          <tr><th>Guest</th><th class="num">Invited</th><th class="num">Attended</th><th class="num">Absent</th><th class="num">Rate</th></tr>
+        </thead>
+        <tbody>
+          ${gList.map(g => `
+            <tr>
+              <td><strong>${esc(g.name)}</strong>${g.email ? ` <span class="muted">(${esc(g.email)})</span>` : ''}</td>
+              <td class="num">${g.invited}</td>
+              <td class="num c-green"><strong>${(g.present || 0) + (g.late || 0)}</strong></td>
+              <td class="num c-red"><strong>${g.absent || 0}</strong></td>
+              <td class="num"><strong>${g.attendance_rate}%</strong></td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  ` : '';
+
+  const highlightsHtml = highlightsItems.length
+    ? highlightsItems.map(item => `
+        <div class="hl-card">
+          <div class="hl-meta">
+            <span class="tag">${esc(item.date)} &bull; ${item.scope === 'individual' ? '1-on-1' : 'Team'}</span>
+            <strong>${esc(item.title)}</strong>
+          </div>
+          <p>${nl2br(item.mom_highlights)}</p>
+          ${item.mom_decisions ? `<div class="hl-dec"><strong>Decision / Action:</strong> ${nl2br(item.mom_decisions)}</div>` : ''}
+        </div>`).join('')
+    : `<p class="muted">No team highlights recorded for ${esc(monthLabel)}.</p>`;
+
+  const ledgerHtml = digest.length
+    ? digest.map((m, idx) => {
+        const pList = (m.participants || []).map(p => `${p.name} (${String(p.status || 'invited').toUpperCase()})`).join(', ') || 'None';
+        return `
+          <div class="mom-card">
+            <div class="mom-head">
+              <div>
+                <div class="mom-date">${idx + 1}. ${esc(m.date)} &bull; ${esc(formatTime12h(m.start_time))} – ${esc(formatTime12h(m.end_time))} &bull; ${m.scope === 'individual' ? '1-on-1' : 'Team Meeting'}</div>
+                <div class="mom-title">${esc(m.title)}</div>
+              </div>
+              <span class="tag">${esc(m.workspace_title || 'General')}</span>
+            </div>
+            <div class="mom-people"><strong>Attendance:</strong> ${esc(pList)}</div>
+            ${m.mom_highlights ? `<div class="mom-block"><strong>Key Highlights:</strong> ${nl2br(m.mom_highlights)}</div>` : ''}
+            ${m.mom_discussion ? `<div class="mom-block"><strong>Discussion:</strong> ${nl2br(m.mom_discussion)}</div>` : ''}
+            ${m.mom_decisions ? `<div class="mom-block mom-dec"><strong>Decisions &amp; Action Items:</strong> ${nl2br(m.mom_decisions)}</div>` : ''}
+            ${(!m.mom_highlights && !m.mom_discussion && !m.mom_decisions) ? `<div class="muted" style="font-style:italic;margin-top:4px;">No Minutes of Meeting recorded for this session.</div>` : ''}
+          </div>`;
+      }).join('')
+    : `<p class="muted">No meetings scheduled in ${esc(monthLabel)}.</p>`;
+
+  const secNum = (offset) => (brief ? offset + 1 : offset);
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Executive Monthly MoM Report — ${esc(monthLabel)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm 14mm 16mm 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+      margin: 0;
+      padding: 0;
+      font-size: 11px;
+      line-height: 1.48;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      position: sticky; top: 0; z-index: 10;
+      background: #0f172a; color: #fff;
+      padding: 10px 18px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 12px;
+    }
+    .toolbar button {
+      background: #2563eb; color: #fff; border: 0; border-radius: 6px;
+      padding: 7px 14px; font-weight: 600; cursor: pointer; font-size: 12px;
+    }
+    .toolbar button.sec { background: #334155; }
+    .page { max-width: 820px; margin: 0 auto; padding: 18px 20px 28px; }
+    .header {
+      border-bottom: 2px solid #1e293b;
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+      display: flex; justify-content: space-between; align-items: flex-end; gap: 16px;
+    }
+    .header h1 { margin: 0; font-size: 20px; color: #0f172a; letter-spacing: -0.01em; }
+    .header .meta { font-size: 11px; color: #475569; margin-top: 3px; }
+    .header .right { text-align: right; font-size: 10.5px; color: #475569; }
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 10px; background: #f8fafc;
+    }
+    .kpi .lbl { font-size: 9px; font-weight: 700; text-transform: uppercase; color: #64748b; }
+    .kpi .val { font-size: 18px; font-weight: 800; color: #0f172a; margin-top: 2px; }
+    .kpi .sub { font-size: 9.5px; color: #64748b; }
+    .section { margin-bottom: 18px; }
+    .sec-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 10px;
+    }
+    .sec-head h2 { margin: 0; font-size: 14px; color: #0f172a; }
+    .sec-head .sub { font-size: 10px; color: #64748b; }
+    .sub-h3 { margin: 0 0 6px; font-size: 11.5px; color: #334155; }
+    .score-pill {
+      padding: 4px 10px; border-radius: 999px; font-size: 10.5px; font-weight: 700; white-space: nowrap;
+    }
+    .pill-green { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .pill-amber { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .pill-red { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .summary-box {
+      background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px;
+      padding: 10px 12px; margin-bottom: 10px; break-inside: avoid;
+    }
+    .box-label { font-size: 9.5px; font-weight: 700; text-transform: uppercase; color: #4338ca; margin-bottom: 4px; }
+    .summary-box p { margin: 0; font-size: 11px; color: #1e293b; }
+    .quad-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .quad {
+      border-radius: 8px; padding: 10px 12px; border: 1px solid #e2e8f0; break-inside: avoid;
+    }
+    .quad h3 { margin: 0 0 6px; font-size: 11.5px; }
+    .quad ul { margin: 0; padding-left: 16px; }
+    .quad li { margin-bottom: 4px; }
+    .q-blue { background: #eff6ff; border-color: #bfdbfe; } .q-blue h3 { color: #1e3a8a; }
+    .q-green { background: #ecfdf5; border-color: #a7f3d0; } .q-green h3 { color: #065f46; }
+    .q-amber { background: #fffbeb; border-color: #fde68a; } .q-amber h3 { color: #92400e; }
+    .q-purple { background: #faf5ff; border-color: #e9d5ff; } .q-purple h3 { color: #581c87; }
+    table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
+    th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; color: #475569; }
+    .num { text-align: center; }
+    .center { text-align: center; }
+    .c-green { color: #059669; } .c-amber { color: #d97706; } .c-red { color: #dc2626; }
+    .muted { color: #64748b; }
+    .hl-card {
+      border: 1px solid #fde68a; background: #fffbeb; border-radius: 8px;
+      padding: 9px 11px; margin-bottom: 8px; break-inside: avoid;
+    }
+    .hl-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+    .hl-card p { margin: 0; }
+    .hl-dec { margin-top: 5px; padding-top: 5px; border-top: 1px solid #fde68a; color: #065f46; font-size: 10.5px; }
+    .tag {
+      display: inline-block; padding: 2px 7px; border-radius: 4px;
+      background: #e2e8f0; color: #334155; font-size: 9.5px; font-weight: 700;
+    }
+    .mom-card {
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px;
+      margin-bottom: 10px; background: #ffffff; break-inside: avoid;
+    }
+    .mom-head {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+      border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 6px;
+    }
+    .mom-date { font-size: 10px; font-weight: 700; color: #475569; }
+    .mom-title { font-size: 12.5px; font-weight: 800; color: #0f172a; margin-top: 2px; }
+    .mom-people { font-size: 10px; color: #475569; margin-bottom: 5px; }
+    .mom-block { margin-top: 5px; font-size: 10.5px; color: #1e293b; }
+    .mom-dec { background: #ecfdf5; border-left: 3px solid #10b981; padding: 5px 8px; border-radius: 4px; }
+    .footer {
+      margin-top: 16px; padding-top: 8px; border-top: 1px solid #e2e8f0;
+      font-size: 9.5px; color: #64748b; display: flex; justify-content: space-between;
+    }
+    @media print {
+      .toolbar { display: none !important; }
+      .page { max-width: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div><strong>Executive Monthly MoM Report — ${esc(monthLabel)}</strong> (${esc(wsName)})</div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" onclick="window.print()">🖨 Print / Save as PDF</button>
+      <button type="button" class="sec" onclick="window.close()">Close</button>
+    </div>
+  </div>
+
+  <div class="page">
+    <div class="header">
+      <div>
+        <h1>Executive Monthly MoM Report</h1>
+        <div class="meta"><strong>${esc(monthLabel)}</strong> &bull; ${esc(wsName)}</div>
+      </div>
+      <div class="right">
+        <div>Prepared by: <strong>${esc(preparedBy)}</strong></div>
+        <div>Generated: ${esc(generatedAt)}</div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="lbl">Meetings</div>
+        <div class="val">${k.totalSessions || 0}</div>
+        <div class="sub">${k.teamMeetingsCount || 0} Team &bull; ${k.individualMeetingsCount || 0} 1-on-1</div>
+      </div>
+      <div class="kpi">
+        <div class="lbl">MoM Logged</div>
+        <div class="val" style="color:#2563eb;">${k.completedWithMom || 0}</div>
+        <div class="sub">with minutes</div>
+      </div>
+      <div class="kpi">
+        <div class="lbl">Avg Attendance</div>
+        <div class="val" style="color:#059669;">${k.overallAttendanceRate || 0}%</div>
+        <div class="sub">present + late</div>
+      </div>
+      <div class="kpi">
+        <div class="lbl">Highlights</div>
+        <div class="val" style="color:#d97706;">${highlightsItems.length}</div>
+        <div class="sub">key points</div>
+      </div>
+      <div class="kpi">
+        <div class="lbl">Recurring Rules</div>
+        <div class="val" style="color:#7c3aed;">${k.activeRecurringRules || 0}</div>
+        <div class="sub">active</div>
+      </div>
+    </div>
+
+    ${aiBriefHtml}
+
+    <section class="section">
+      <div class="sec-head">
+        <div>
+          <h2>${secNum(1)}. Team Attendance Scorecard</h2>
+          <div class="sub">Monthly attendance reliability across all invited meetings</div>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Team Member</th><th class="num">Invited</th><th class="num">Present</th><th class="num">Absent</th><th class="num">Rate</th></tr>
+        </thead>
+        <tbody>${attendanceRows}</tbody>
+      </table>
+      ${guestSectionHtml}
+    </section>
+
+    <section class="section">
+      <div class="sec-head">
+        <div>
+          <h2>${secNum(2)}. Monthly Highlights &amp; Escalations</h2>
+          <div class="sub">Key points raised by the team for higher management review</div>
+        </div>
+      </div>
+      ${highlightsHtml}
+    </section>
+
+    <section class="section">
+      <div class="sec-head">
+        <div>
+          <h2>${secNum(3)}. Complete Minutes of Meeting (MoM) Ledger</h2>
+          <div class="sub">Chronological record of every meeting, attendance, discussion, and decision</div>
+        </div>
+      </div>
+      ${ledgerHtml}
+    </section>
+
+    <div class="footer">
+      <span>Task Manager &bull; Executive Monthly MoM Report (${esc(monthLabel)})</span>
+      <span>Confidential — Internal Management Review</span>
+    </div>
+  </div>
+
+  <script>
+    window.addEventListener('load', function() {
+      setTimeout(function() { window.print(); }, 250);
+    });
+  </script>
+</body>
+</html>`;
+
+  const win = window.open('', '_blank', 'width=980,height=800');
+  if (!win) {
+    showToast('Please allow pop-ups in your browser to open the clean Print PDF report.', 'error');
+    return;
+  }
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+};
+
 // Interactive Multi-Turn AI Q&A Conversation for Monthly MoM Report
 let aiChatHistory = [];
 let aiChatActiveMonth = '';
@@ -6869,7 +7382,26 @@ function bindEvents() {
     const user_ids = Array.from(document.querySelectorAll('input[name="mt_user_ids"]:checked')).map(cb => Number(cb.value));
     const recFreq = document.getElementById('mt-recurring-freq').value;
     const notify_mode = document.querySelector('input[name="mt_edit_notify_mode"]:checked')?.value || 'none';
-    const update_recurring_series = Boolean(document.getElementById('mt-edit-update-series')?.checked);
+    let update_recurring_series = Boolean(document.getElementById('mt-edit-update-series')?.checked);
+
+    const newStartTimeVal = document.getElementById('mt-start-time').value;
+    const newEndTimeVal = document.getElementById('mt-end-time').value;
+    const newTitleVal = document.getElementById('mt-title').value;
+
+    // Explicitly ask the user when changing the time of a recurring meeting
+    if (editId && state.editingMeetingOrig?.isSeries && Number(state.editingMeetingOrig.id) === Number(editId)) {
+      const timeChanged = (newStartTimeVal !== state.editingMeetingOrig.start_time) || (newEndTimeVal !== state.editingMeetingOrig.end_time);
+      if (timeChanged) {
+        const applyAll = confirm(
+          `You changed the time of recurring meeting "${newTitleVal}" (${formatTime12h(state.editingMeetingOrig.start_time)} → ${formatTime12h(newStartTimeVal)}).\n\n` +
+          `Click OK to update ALL upcoming meetings in this series across the calendar.\n` +
+          `Click Cancel to update ONLY this single meeting.`
+        );
+        update_recurring_series = applyAll;
+        const seriesCb = document.getElementById('mt-edit-update-series');
+        if (seriesCb) seriesCb.checked = applyAll;
+      }
+    }
 
     const payload = {
       title: document.getElementById('mt-title').value,

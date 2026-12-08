@@ -1238,6 +1238,95 @@ function computeNextRecurringSlotDate(rule, calCfg = null) {
   return calCfg ? advanceToWorkingDay(candidate, calCfg) : candidate;
 }
 
+// Auto-project active recurring meetings across any date range (up to a full year)
+// Respects company holidays/off-days, excluded (postponed/deleted) dates, and never duplicates real DB meetings.
+function projectRecurringMeetingsForRange({
+  rules = [],
+  rangeStart,
+  rangeEnd,
+  existingMeetings = [],
+  calCfg = null,
+  filterUserId = null,
+  filterWorkspaceId = null,
+  heldWsIds = []
+}) {
+  const todayStr = getLocalDateStr();
+  const effStart = rangeStart > todayStr ? rangeStart : todayStr;
+  if (effStart > rangeEnd) return [];
+
+  const respectOffDays = Boolean(calCfg && calCfg.pause_recurring_meetings);
+  const existingKeys = new Set();
+  (existingMeetings || []).forEach(m => {
+    const dStr = String(m.start_date_time || m.date || '').substring(0, 10);
+    const tKey = String(m.title || '').trim().toLowerCase();
+    if (dStr && tKey) existingKeys.add(`${dStr}__${tKey}`);
+  });
+
+  const projected = [];
+  for (const rule of (rules || [])) {
+    if (!rule || !rule.is_active) continue;
+    const rWsId = Number(rule.workspace_id || 0);
+    if (heldWsIds.length && heldWsIds.includes(rWsId)) continue;
+    if (filterWorkspaceId && rWsId !== Number(filterWorkspaceId)) continue;
+
+    const ruleUserIds = Array.isArray(rule.user_ids) ? rule.user_ids.map(Number).filter(Boolean) : [];
+    if (filterUserId && !ruleUserIds.includes(Number(filterUserId))) continue;
+
+    const excludedSet = new Set(Array.isArray(rule.excluded_dates) ? rule.excluded_dates.map(d => String(d).substring(0, 10)) : []);
+    const freq = rule.frequency || 'weekly';
+    const anchorStr = String(rule.starts_from || rule.last_generated_date || todayStr).substring(0, 10);
+    const dt = new Date(anchorStr + 'T12:00:00Z');
+    if (isNaN(dt.getTime())) continue;
+
+    const stepDate = (dObj) => {
+      if (freq === 'daily') dObj.setUTCDate(dObj.getUTCDate() + 1);
+      else if (freq === 'weekly') dObj.setUTCDate(dObj.getUTCDate() + 7);
+      else if (freq === 'biweekly') dObj.setUTCDate(dObj.getUTCDate() + 14);
+      else if (freq === 'monthly') dObj.setUTCMonth(dObj.getUTCMonth() + 1);
+      else if (freq === 'yearly') dObj.setUTCFullYear(dObj.getUTCFullYear() + 1);
+      else dObj.setUTCDate(dObj.getUTCDate() + 7);
+    };
+
+    // Fast-forward to effStart
+    let safety = 0;
+    while (dt.toISOString().substring(0, 10) < effStart && safety < 2000) {
+      stepDate(dt);
+      safety++;
+    }
+
+    const titleKey = String(rule.title || '').trim().toLowerCase();
+    const stTime = String(rule.start_time || '10:00').substring(0, 5);
+    const enTime = String(rule.end_time || '11:00').substring(0, 5);
+    const emittedForRule = new Set();
+
+    let count = 0;
+    while (dt.toISOString().substring(0, 10) <= rangeEnd && count < 400) {
+      const candDate = dt.toISOString().substring(0, 10);
+      const offInfo = respectOffDays ? getOffDayInfo(candDate, calCfg) : { isOff: false };
+      if (!offInfo.isOff && !excludedSet.has(candDate) && !existingKeys.has(`${candDate}__${titleKey}`) && !emittedForRule.has(candDate)) {
+        emittedForRule.add(candDate);
+        projected.push({
+          id: `rec_${rule.id}_${candDate}`,
+          is_projected_recurring: true,
+          recurring_rule_id: rule.id,
+          recurring_frequency: freq,
+          title: rule.title,
+          workspace_id: rule.workspace_id || 5,
+          start_date_time: `${candDate} ${stTime}:00`,
+          end_date_time: `${candDate} ${enTime}:00`,
+          start_time: stTime,
+          end_time: enTime,
+          user_ids: ruleUserIds.join(','),
+          participants_count: ruleUserIds.length
+        });
+      }
+      stepDate(dt);
+      count++;
+    }
+  }
+  return projected;
+}
+
 // Helper: Spawn a new occurrence of a recurring task with new date, preserved duration, time slot & assignees
 async function spawnRecurringTaskOccurrence(rt, targetDateStr) {
   let durationDays = 0;
@@ -4607,6 +4696,19 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
     rec.postponed_history = [...(Array.isArray(rec.postponed_history) ? rec.postponed_history : []), historyEntry];
     rec.day_before_reminder_sent = false; // Reset 1-day-before reminder for the new date
     govStore.records[meetingId] = rec;
+
+    // Record original date as excluded on the recurring rule so the postponed slot isn't re-projected
+    const origDateOnly = oldStart.substring(0, 10);
+    if (origDateOnly && origDateOnly !== String(new_date).substring(0, 10)) {
+      const matchedRule = (govStore.recurringRules || []).find(r =>
+        (rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
+        (r.is_active && String(r.title || '').trim().toLowerCase() === String(mt.title || '').trim().toLowerCase())
+      );
+      if (matchedRule) {
+        matchedRule.excluded_dates = Array.isArray(matchedRule.excluded_dates) ? matchedRule.excluded_dates : [];
+        if (!matchedRule.excluded_dates.includes(origDateOnly)) matchedRule.excluded_dates.push(origDateOnly);
+      }
+    }
     await saveMeetingGovernanceStore(govStore);
 
     const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [meetingId]);
@@ -4817,35 +4919,80 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       guest_attendance: nextGuestAtt
     };
 
-    // Optionally propagate updated attendees/title/times to future occurrences in the recurring series
-    if (update_recurring_series && rec.recurring_rule_id) {
-      const rule = (govStore.recurringRules || []).find(r => r.id === rec.recurring_rule_id);
-      if (rule) {
-        rule.title = finalTitle;
-        rule.start_time = finalStart.substring(0, 5);
-        rule.end_time = finalEnd.substring(0, 5);
-        rule.user_ids = finalUserIds;
-        rule.guests = finalGuests;
-      }
-      // Also add newly added users to future scheduled meetings in this same series
-      if (newlyAddedUserIds.length > 0) {
-        const todayStr = getLocalDateStr();
-        for (const [mKey, rObj] of Object.entries(govStore.records)) {
-          const mid = Number(mKey);
-          if (mid !== meetingId && rObj.recurring_rule_id === rec.recurring_rule_id && rObj.status !== 'completed') {
-            const [fRow] = await pool.query('SELECT id FROM meetings WHERE id = ? AND DATE(start_date_time) >= ? LIMIT 1', [mid, todayStr]);
-            if (fRow.length) {
-              for (const uid of newlyAddedUserIds) {
-                const [exU] = await pool.query('SELECT 1 FROM meeting_user WHERE meeting_id = ? AND user_id = ? LIMIT 1', [mid, uid]);
-                if (!exU.length) {
-                  await pool.query('INSERT INTO meeting_user (meeting_id, user_id) VALUES (?, ?)', [mid, uid]);
-                }
-                rObj.attendance = rObj.attendance || {};
-                if (!rObj.attendance[uid]) rObj.attendance[uid] = { status: 'pending', note: '', updated_at: null };
-              }
-            }
+    // Optionally propagate updated time, title, attendees & guests to the recurring rule AND all upcoming occurrences in this series
+    let updatedSeriesCount = 0;
+    const matchedRule = (govStore.recurringRules || []).find(r =>
+      (rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
+      (r.is_active && String(r.title || '').trim().toLowerCase() === String(existing.title || '').trim().toLowerCase())
+    );
+    if (matchedRule && !rec.recurring_rule_id) {
+      govStore.records[meetingId].recurring_rule_id = matchedRule.id;
+      govStore.records[meetingId].is_recurring = true;
+      govStore.records[meetingId].recurring_frequency = matchedRule.frequency;
+    }
+
+    if (update_recurring_series && matchedRule) {
+      const oldRuleTitle = String(matchedRule.title || existing.title || '').trim().toLowerCase();
+      matchedRule.title = finalTitle;
+      matchedRule.workspace_id = finalWsId;
+      matchedRule.scope = govStore.records[meetingId].scope;
+      matchedRule.start_time = finalStart.substring(0, 5);
+      matchedRule.end_time = finalEnd.substring(0, 5);
+      matchedRule.user_ids = finalUserIds;
+      matchedRule.guests = finalGuests;
+
+      // Update EVERY upcoming/today non-completed meeting row belonging to this same series
+      const todayStr = getLocalDateStr();
+      const [futureRows] = await pool.query(
+        'SELECT id, title, start_date_time, end_date_time FROM meetings WHERE id != ? AND DATE(start_date_time) >= ?',
+        [meetingId, todayStr]
+      );
+      const startTimeSql = finalStart.length === 5 ? `${finalStart}:00` : finalStart;
+      const endTimeSql = finalEnd.length === 5 ? `${finalEnd}:00` : finalEnd;
+
+      for (const fRow of futureRows) {
+        const fRec = govStore.records[fRow.id] || {};
+        const belongsToSeries =
+          (fRec.recurring_rule_id && fRec.recurring_rule_id === matchedRule.id) ||
+          (String(fRow.title || '').trim().toLowerCase() === oldRuleTitle);
+        if (!belongsToSeries || fRec.status === 'completed') continue;
+
+        const fDate = String(fRow.start_date_time).substring(0, 10);
+        const fNewStartDt = `${fDate} ${startTimeSql}`;
+        const fNewEndDt = `${fDate} ${endTimeSql}`;
+        await pool.query(
+          'UPDATE meetings SET workspace_id = ?, title = ?, start_date_time = ?, end_date_time = ?, updated_at = NOW() WHERE id = ?',
+          [finalWsId, finalTitle, fNewStartDt, fNewEndDt, fRow.id]
+        );
+        if (Array.isArray(user_ids)) {
+          await pool.query('DELETE FROM meeting_user WHERE meeting_id = ?', [fRow.id]);
+          if (finalUserIds.length > 0) {
+            await pool.query('INSERT INTO meeting_user (meeting_id, user_id) VALUES ?', [finalUserIds.map(uid => [fRow.id, uid])]);
           }
         }
+        const fExistingAtt = fRec.attendance || {};
+        const fNextAtt = {};
+        finalUserIds.forEach(uid => {
+          fNextAtt[uid] = fExistingAtt[uid] || { status: 'pending', note: '', updated_at: null };
+        });
+        const fExistingGuestAtt = fRec.guest_attendance || {};
+        const fNextGuestAtt = {};
+        finalGuests.forEach(g => {
+          fNextGuestAtt[g.id] = fExistingGuestAtt[g.id] || { status: 'pending', note: '', updated_at: null };
+        });
+        govStore.records[fRow.id] = {
+          ...fRec,
+          meeting_id: fRow.id,
+          recurring_rule_id: matchedRule.id,
+          is_recurring: true,
+          recurring_frequency: matchedRule.frequency,
+          scope: govStore.records[meetingId].scope,
+          agenda_notes: govStore.records[meetingId].agenda_notes,
+          attendance: fNextAtt,
+          guests: finalGuests,
+          guest_attendance: fNextGuestAtt
+        };
+        updatedSeriesCount++;
       }
     }
 
@@ -4927,7 +5074,10 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
         ? `Saved & notified ${targetNotifyUsers.length} newly added member(s)`
         : `Saved & notified all ${targetNotifyUsers.length} attendee(s)`);
 
-    res.json({ error: false, message: notifyLabel, id: meetingId });
+    const seriesNote = (update_recurring_series && matchedRule)
+      ? ` • Updated recurring series "${finalTitle}"${updatedSeriesCount > 0 ? ` (+${updatedSeriesCount} upcoming occurrence${updatedSeriesCount === 1 ? '' : 's'})` : ' (all future slots aligned)'}`
+      : '';
+    res.json({ error: false, message: notifyLabel + seriesNote, id: meetingId, updatedSeriesCount });
   } catch (err) {
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
@@ -5372,16 +5522,35 @@ app.get('/api/meetings/monthly-report', authMiddleware, async (req, res) => {
 app.delete('/api/meetings/:id', authMiddleware, async (req, res) => {
   try {
     const id = Number(req.params.id);
+    const [mtRows] = await pool.query('SELECT title, start_date_time FROM meetings WHERE id = ? LIMIT 1', [id]);
+    const deletedMt = mtRows[0] || null;
     await pool.query('DELETE FROM meeting_user WHERE meeting_id = ?', [id]);
     await pool.query('DELETE FROM client_meeting WHERE meeting_id = ?', [id]);
     await pool.query('DELETE FROM meetings WHERE id = ?', [id]);
     const govStore = await getMeetingGovernanceStore();
-    if (govStore.records[id]) {
-      const gEventId = govStore.records[id].google_event_id;
+    let govChanged = false;
+    const rec = govStore.records[id];
+    if (deletedMt) {
+      const delDate = String(deletedMt.start_date_time || '').substring(0, 10);
+      const matchedRule = (govStore.recurringRules || []).find(r =>
+        (rec && rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
+        (r.is_active && String(r.title || '').trim().toLowerCase() === String(deletedMt.title || '').trim().toLowerCase())
+      );
+      if (matchedRule && delDate) {
+        matchedRule.excluded_dates = Array.isArray(matchedRule.excluded_dates) ? matchedRule.excluded_dates : [];
+        if (!matchedRule.excluded_dates.includes(delDate)) {
+          matchedRule.excluded_dates.push(delDate);
+          govChanged = true;
+        }
+      }
+    }
+    if (rec) {
+      const gEventId = rec.google_event_id;
       if (gEventId) deleteGoogleCalendarEvent(gEventId).catch(() => {});
       delete govStore.records[id];
-      await saveMeetingGovernanceStore(govStore);
+      govChanged = true;
     }
+    if (govChanged) await saveMeetingGovernanceStore(govStore);
     res.json({ error: false, message: 'Meeting deleted' });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
@@ -6654,12 +6823,23 @@ app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
 
     const calCfg = await getHolidayCalendarConfig();
     const offDayInfo = getOffDayInfo(dateStr, calCfg);
+    const govStoreAvail = await getMeetingGovernanceStore();
+    const projectedAvailMeetings = projectRecurringMeetingsForRange({
+      rules: govStoreAvail.recurringRules || [],
+      rangeStart: dateStr,
+      rangeEnd: dateStr,
+      existingMeetings: meetings,
+      calCfg,
+      filterWorkspaceId: workspaceId || null,
+      heldWsIds
+    });
+    const allAvailMeetings = [...meetings, ...projectedAvailMeetings];
 
     const schedule = users.map(u => {
       const uid = Number(u.id);
       const blocks = [];
 
-      meetings.forEach(m => {
+      allAvailMeetings.forEach(m => {
         const uIds = m.user_ids ? String(m.user_ids).split(',').map(Number) : [];
         if (uIds.includes(uid)) {
           blocks.push({
@@ -6892,6 +7072,17 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
     ]);
 
     const calCfg = await getHolidayCalendarConfig();
+    const govStoreCal = await getMeetingGovernanceStore();
+    const projectedCalMeetings = projectRecurringMeetingsForRange({
+      rules: govStoreCal.recurringRules || [],
+      rangeStart,
+      rangeEnd,
+      existingMeetings: meetings,
+      calCfg,
+      filterUserId: targetUserId,
+      heldWsIds
+    });
+    const allMeetingsForCal = [...meetings, ...projectedCalMeetings];
     const userPayload = {
       id: userRow.id,
       name: `${userRow.first_name} ${userRow.last_name || ''}`.trim(),
@@ -6900,9 +7091,9 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
       role: userRow.role_names || 'Team Member'
     };
 
-    // Index items by date string for O(1) lookup across week / month / year
+    // Index items by date string for O(1) lookup across day / week / month / year
     const meetingsByDate = {};
-    meetings.forEach(m => {
+    allMeetingsForCal.forEach(m => {
       const d = String(m.start_date_time).substring(0, 10);
       (meetingsByDate[d] = meetingsByDate[d] || []).push(m);
     });

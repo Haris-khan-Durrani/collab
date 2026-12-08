@@ -984,7 +984,7 @@
             </table>
           </div>
 
-          <div id="tasks-view-kanban" class="hidden flex items-start gap-4 overflow-x-auto pb-4 custom-scrollbar"></div>
+          <div id="tasks-view-kanban" class="hidden flex items-stretch gap-3.5 overflow-x-auto pb-2 custom-scrollbar h-[calc(100vh-205px)] min-h-[460px]"></div>
         </section>
 
         <!-- =====================================================
@@ -1166,7 +1166,7 @@
                   class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-white text-xs font-semibold">
                   ⬇ CSV
                 </button>
-                <button type="button" onclick="window.print()"
+                <button type="button" onclick="printMonthlyExecutiveReport()"
                   class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">
                   🖨 Print PDF
                 </button>
@@ -3157,9 +3157,9 @@
                     <span>📣 All attendees</span>
                   </label>
                 </div>
-                <label id="mt-edit-series-wrap" class="hidden flex items-center gap-2 pt-1 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer">
+                <label id="mt-edit-series-wrap" class="hidden flex items-center gap-2 pt-1.5 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer">
                   <input type="checkbox" id="mt-edit-update-series" checked class="rounded text-blue-600" />
-                  <span>🔁 Apply added users &amp; changes to future recurring meetings</span>
+                  <span>🔁 Update time, title &amp; attendees in <strong>ALL upcoming meetings</strong> of this recurring series</span>
                 </label>
               </div>
             </div>
