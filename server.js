@@ -5057,6 +5057,23 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       ? (matchedRule.google_event_id || rec.google_event_id || null)
       : (rec.google_event_id || null);
 
+    // If updating a recurring series, clean up any old per-occurrence Google Calendar events so old times never linger
+    if (isSeriesSync) {
+      const keepId = matchedRule.google_event_id || null;
+      const oldSeriesTitle = String(existing.title || '').trim().toLowerCase();
+      for (const [mKey, rObj] of Object.entries(govStore.records || {})) {
+        if (!rObj || !rObj.google_event_id) continue;
+        if (keepId && rObj.google_event_id === keepId) continue;
+        const belongs = (rObj.recurring_rule_id && rObj.recurring_rule_id === matchedRule.id) || Number(mKey) === meetingId;
+        if (belongs && rObj.google_event_id !== targetGcalEventId) {
+          deleteGoogleCalendarEvent(rObj.google_event_id).catch(() => {});
+          rObj.google_event_id = null;
+          rObj.google_html_link = null;
+        }
+      }
+      await saveMeetingGovernanceStore(govStore);
+    }
+
     syncMeetingToGoogleCalendar({
       meetingId,
       title: finalTitle,
@@ -7696,11 +7713,23 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
       }
     }
 
-    // 2. Sync non-recurring (one-time) upcoming meetings (skip individual copies already covered by a recurring series)
+    // 2. Clean up old per-occurrence Google Calendar events for synced recurring series, and sync one-time meetings
+    let cleanedDuplicates = 0;
+    const activeSeriesEventIds = new Set(
+      (govStore.recurringRules || []).filter(r => r && r.is_active && r.google_event_id).map(r => r.google_event_id)
+    );
+
     for (const m of meetings) {
       const rec = govStore.records[m.id] || { meeting_id: m.id };
       const titleKey = String(m.title || '').trim().toLowerCase();
       if ((rec.recurring_rule_id && syncedRuleIds.has(rec.recurring_rule_id)) || syncedRuleTitles.has(titleKey)) {
+        // Delete stale individual Google Calendar event if it's not the master recurring series event
+        if (rec.google_event_id && !activeSeriesEventIds.has(rec.google_event_id)) {
+          await deleteGoogleCalendarEvent(rec.google_event_id);
+          govStore.records[m.id] = { ...rec, google_event_id: null, google_html_link: null };
+          govChanged = true;
+          cleanedDuplicates++;
+        }
         continue;
       }
       const [uRows] = await pool.query(
@@ -7724,10 +7753,33 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
         syncedOneTime++;
       }
     }
+
+    // 3. Also scan Google Calendar directly for any orphaned duplicate events matching synced recurring series titles
+    try {
+      const calIdEnc = encodeURIComponent(cfg.calendar_id || 'primary');
+      const timeMin = encodeURIComponent(`${todayStr}T00:00:00+04:00`);
+      const listResp = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/${calIdEnc}/events?timeMin=${timeMin}&singleEvents=false&maxResults=250`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (listResp.ok) {
+        const listData = await listResp.json();
+        const items = Array.isArray(listData.items) ? listData.items : [];
+        for (const ev of items) {
+          if (!ev || !ev.id || ev.status === 'cancelled') continue;
+          const evTitleKey = String(ev.summary || '').trim().toLowerCase();
+          if (syncedRuleTitles.has(evTitleKey) && !activeSeriesEventIds.has(ev.id)) {
+            await deleteGoogleCalendarEvent(ev.id);
+            cleanedDuplicates++;
+          }
+        }
+      }
+    } catch { /* ignore cleanup scan error */ }
+
     if (govChanged) await saveMeetingGovernanceStore(govStore);
     res.json({
       error: false,
-      message: `Synced ${syncedRecurring} recurring series (full year) & ${syncedOneTime} one-time meeting(s) to Google Calendar!`
+      message: `Synced ${syncedRecurring} recurring series & ${syncedOneTime} one-time meeting(s) to Google Calendar${cleanedDuplicates > 0 ? ` (cleaned up ${cleanedDuplicates} old/duplicate event${cleanedDuplicates === 1 ? '' : 's'})` : ''}!`
     });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
