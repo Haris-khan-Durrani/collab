@@ -462,7 +462,28 @@ async function getValidGoogleAccessToken(cfgOverride = null) {
   }
 }
 
-async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, endTime, description = '', attendeeEmails = [], existingEventId = null }) {
+function buildGoogleCalendarRRule(frequency, calCfg = null) {
+  const freq = String(frequency || '').toLowerCase();
+  if (!freq || freq === 'none') return null;
+  if (freq === 'daily') {
+    if (calCfg && calCfg.pause_recurring_meetings && Array.isArray(calCfg.weekly_off_days) && calCfg.weekly_off_days.length) {
+      const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+      const offSet = new Set(calCfg.weekly_off_days.map(Number));
+      const workDays = dayCodes.filter((_, idx) => !offSet.has(idx));
+      if (workDays.length > 0 && workDays.length < 7) {
+        return [`RRULE:FREQ=WEEKLY;BYDAY=${workDays.join(',')}`];
+      }
+    }
+    return ['RRULE:FREQ=DAILY'];
+  }
+  if (freq === 'weekly') return ['RRULE:FREQ=WEEKLY'];
+  if (freq === 'biweekly') return ['RRULE:FREQ=WEEKLY;INTERVAL=2'];
+  if (freq === 'monthly') return ['RRULE:FREQ=MONTHLY'];
+  if (freq === 'yearly') return ['RRULE:FREQ=YEARLY'];
+  return null;
+}
+
+async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, endTime, description = '', attendeeEmails = [], existingEventId = null, recurrence = null }) {
   try {
     const cfg = await getGoogleCalendarSettings();
     if (!cfg.enabled || !cfg.sync_meetings || !cfg.refresh_token) return null;
@@ -480,23 +501,35 @@ async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, 
       attendees: [...new Set((attendeeEmails || []).filter(e => e && String(e).includes('@')).map(e => String(e).trim()))].map(email => ({ email })),
       reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }, { method: 'email', minutes: 60 }] }
     };
+    if (Array.isArray(recurrence) && recurrence.length > 0) {
+      body.recurrence = recurrence;
+    }
 
-    const url = existingEventId
-      ? `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(existingEventId)}?sendUpdates=all`
-      : `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?sendUpdates=all`;
-    const method = existingEventId ? 'PATCH' : 'POST';
+    const doRequest = async (evId) => {
+      const url = evId
+        ? `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(evId)}?sendUpdates=all`
+        : `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?sendUpdates=all`;
+      const method = evId ? 'PATCH' : 'POST';
+      const resp = await fetch(url, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const data = await resp.json();
+      return { resp, data };
+    };
 
-    const resp = await fetch(url, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    const data = await resp.json();
+    let { resp, data } = await doRequest(existingEventId);
+    // If existing Google Calendar event was manually deleted (404/410), recreate it cleanly
+    if (existingEventId && (resp.status === 404 || resp.status === 410)) {
+      ({ resp, data } = await doRequest(null));
+    }
+
     if (!resp.ok) {
       addCronLog('GCAL_ERR', `Failed to sync meeting #${meetingId}: ${data.error?.message || resp.status}`);
       return null;
     }
-    addCronLog('GCAL', `${existingEventId ? 'Updated' : 'Created'} Google Calendar event for "${title}" (${date})`);
+    addCronLog('GCAL', `${existingEventId ? 'Updated' : 'Created'} Google Calendar ${body.recurrence ? 'recurring ' : ''}event for "${title}" (${date})`);
     return { eventId: data.id, htmlLink: data.htmlLink || null };
   } catch (err) {
     addCronLog('GCAL_ERR', `Google Calendar sync error: ${err.message}`);
@@ -4558,6 +4591,10 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       attendees: allAttendeeEmails
     });
 
+    const gcalRecurrence = (is_recurring && recurring_frequency)
+      ? buildGoogleCalendarRRule(recurring_frequency, calCfg)
+      : null;
+
     syncMeetingToGoogleCalendar({
       meetingId,
       title: title.trim(),
@@ -4565,15 +4602,26 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       startTime: start_time,
       endTime: end_time,
       description: agenda_notes || `Scheduled by ${actorName} via Task Manager`,
-      attendeeEmails: allAttendeeEmails
+      attendeeEmails: allAttendeeEmails,
+      recurrence: gcalRecurrence
     }).then(async (gRes) => {
       if (gRes && gRes.eventId) {
         const latestGov = await getMeetingGovernanceStore();
+        let changed = false;
         if (latestGov.records[meetingId]) {
           latestGov.records[meetingId].google_event_id = gRes.eventId;
           latestGov.records[meetingId].google_html_link = gRes.htmlLink;
-          await saveMeetingGovernanceStore(latestGov);
+          changed = true;
         }
+        if (recurringRuleId) {
+          const rObj = (latestGov.recurringRules || []).find(r => r.id === recurringRuleId);
+          if (rObj) {
+            rObj.google_event_id = gRes.eventId;
+            rObj.google_html_link = gRes.htmlLink;
+            changed = true;
+          }
+        }
+        if (changed) await saveMeetingGovernanceStore(latestGov);
       }
     }).catch(() => {});
 
@@ -4998,11 +5046,17 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
 
     await saveMeetingGovernanceStore(govStore);
 
-    // Sync edited meeting to Google Calendar if previously synced or enabled
+    // Sync edited meeting (or entire recurring series with RRULE) to Google Calendar
     const [editAttRows] = finalUserIds.length
       ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [finalUserIds])
       : [[]];
     const editAttEmails = [...editAttRows.map(r => r.email), ...finalGuests.map(g => g.email).filter(Boolean)];
+    const isSeriesSync = Boolean(update_recurring_series && matchedRule);
+    const editRecurrence = isSeriesSync ? buildGoogleCalendarRRule(matchedRule.frequency, editCalCfg) : null;
+    const targetGcalEventId = isSeriesSync
+      ? (matchedRule.google_event_id || rec.google_event_id || null)
+      : (rec.google_event_id || null);
+
     syncMeetingToGoogleCalendar({
       meetingId,
       title: finalTitle,
@@ -5011,15 +5065,26 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       endTime: finalEnd,
       description: govStore.records[meetingId]?.agenda_notes || '',
       attendeeEmails: editAttEmails,
-      existingEventId: rec.google_event_id || null
+      existingEventId: targetGcalEventId,
+      recurrence: editRecurrence
     }).then(async (gRes) => {
-      if (gRes && gRes.eventId && !rec.google_event_id) {
+      if (gRes && gRes.eventId) {
         const latestGov = await getMeetingGovernanceStore();
+        let changed = false;
         if (latestGov.records[meetingId]) {
           latestGov.records[meetingId].google_event_id = gRes.eventId;
           latestGov.records[meetingId].google_html_link = gRes.htmlLink;
-          await saveMeetingGovernanceStore(latestGov);
+          changed = true;
         }
+        if (isSeriesSync) {
+          const rObj = (latestGov.recurringRules || []).find(r => r.id === matchedRule.id);
+          if (rObj) {
+            rObj.google_event_id = gRes.eventId;
+            rObj.google_html_link = gRes.htmlLink;
+            changed = true;
+          }
+        }
+        if (changed) await saveMeetingGovernanceStore(latestGov);
       }
     }).catch(() => {});
 
@@ -5293,9 +5358,13 @@ app.delete('/api/meetings/recurring/:ruleId', authMiddleware, async (req, res) =
   try {
     const { ruleId } = req.params;
     const govStore = await getMeetingGovernanceStore();
+    const targetRule = (govStore.recurringRules || []).find(r => r.id === ruleId);
+    if (targetRule && targetRule.google_event_id) {
+      deleteGoogleCalendarEvent(targetRule.google_event_id).catch(() => {});
+    }
     govStore.recurringRules = (govStore.recurringRules || []).filter(r => r.id !== ruleId);
     await saveMeetingGovernanceStore(govStore);
-    res.json({ error: false, message: 'Recurring meeting schedule stopped' });
+    res.json({ error: false, message: 'Recurring meeting schedule stopped (and removed from Google Calendar if synced)' });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
   }
@@ -7585,15 +7654,55 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
     if (!token) return res.status(400).json({ error: true, message: 'Please connect Google Calendar first.' });
 
     const todayStr = getLocalDateStr();
+    const calCfg = await getHolidayCalendarConfig();
     const [meetings] = await pool.query(`
       SELECT m.* FROM meetings m WHERE DATE(m.start_date_time) >= ? ORDER BY m.start_date_time ASC LIMIT 50
     `, [todayStr]);
     const govStore = await getMeetingGovernanceStore();
-    let synced = 0;
+    let syncedRecurring = 0;
+    let syncedOneTime = 0;
     let govChanged = false;
 
+    // 1. Sync all Active Recurring Meeting Rules as NATIVE recurring Google Calendar events (RRULE)
+    const syncedRuleIds = new Set();
+    const syncedRuleTitles = new Set();
+    for (const rule of (govStore.recurringRules || [])) {
+      if (!rule || !rule.is_active) continue;
+      const ruleUserIds = Array.isArray(rule.user_ids) ? rule.user_ids.map(Number).filter(Boolean) : [];
+      const [uRows] = ruleUserIds.length
+        ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [ruleUserIds])
+        : [[]];
+      const guestEmails = (rule.guests || []).map(g => g.email).filter(Boolean);
+      const startAnchor = computeNextRecurringSlotDate(rule, calCfg.pause_recurring_meetings ? calCfg : null) || todayStr;
+      const rrule = buildGoogleCalendarRRule(rule.frequency, calCfg);
+      const resSync = await syncMeetingToGoogleCalendar({
+        meetingId: `rule_${rule.id}`,
+        title: rule.title,
+        date: startAnchor,
+        startTime: rule.start_time || '10:00',
+        endTime: rule.end_time || '11:00',
+        description: `Auto-Recurring (${String(rule.frequency || 'weekly').toUpperCase()}) meeting synced from Task Manager`,
+        attendeeEmails: [...uRows.map(r => r.email), ...guestEmails],
+        existingEventId: rule.google_event_id || null,
+        recurrence: rrule
+      });
+      if (resSync && resSync.eventId) {
+        rule.google_event_id = resSync.eventId;
+        rule.google_html_link = resSync.htmlLink;
+        syncedRuleIds.add(rule.id);
+        syncedRuleTitles.add(String(rule.title || '').trim().toLowerCase());
+        govChanged = true;
+        syncedRecurring++;
+      }
+    }
+
+    // 2. Sync non-recurring (one-time) upcoming meetings (skip individual copies already covered by a recurring series)
     for (const m of meetings) {
       const rec = govStore.records[m.id] || { meeting_id: m.id };
+      const titleKey = String(m.title || '').trim().toLowerCase();
+      if ((rec.recurring_rule_id && syncedRuleIds.has(rec.recurring_rule_id)) || syncedRuleTitles.has(titleKey)) {
+        continue;
+      }
       const [uRows] = await pool.query(
         'SELECT u.email FROM meeting_user mu JOIN users u ON u.id = mu.user_id WHERE mu.meeting_id = ?',
         [m.id]
@@ -7612,11 +7721,14 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
       if (resSync && resSync.eventId) {
         govStore.records[m.id] = { ...rec, google_event_id: resSync.eventId, google_html_link: resSync.htmlLink };
         govChanged = true;
-        synced++;
+        syncedOneTime++;
       }
     }
     if (govChanged) await saveMeetingGovernanceStore(govStore);
-    res.json({ error: false, message: `Synced ${synced} upcoming meeting(s) to Google Calendar!` });
+    res.json({
+      error: false,
+      message: `Synced ${syncedRecurring} recurring series (full year) & ${syncedOneTime} one-time meeting(s) to Google Calendar!`
+    });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
   }
