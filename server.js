@@ -1090,6 +1090,165 @@ async function getEmailTransporter() {
 }
 
 // Send Email + Insert into Laravel notifications & notification_user tables
+// ==========================================
+// EXECUTIVE EMAIL BRANDING & LUXURY TEMPLATE ENGINE
+// Stored in `settings` (variable = 'ceo_email_branding')
+// ==========================================
+async function getEmailBranding() {
+  const defaults = {
+    brand_name: 'Docman',
+    logo_url: 'https://docman.ae/docman-logo-light.png',
+    header_bg: '#282319',
+    accent_color: '#e4ad16',
+    header_text_color: '#ffffff',
+    footer_text: 'Docman • Dubai, UAE',
+    website_url: 'https://docman.ae'
+  };
+  try {
+    const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_email_branding' LIMIT 1");
+    if (!rows.length || !rows[0].value) return defaults;
+    const parsed = JSON.parse(rows[0].value);
+    const hexOr = (val, fb) => /^#[0-9a-fA-F]{6}$/.test(String(val || '').trim()) ? String(val).trim() : fb;
+    return {
+      brand_name: String(parsed.brand_name || defaults.brand_name).trim(),
+      logo_url: parsed.logo_url !== undefined ? String(parsed.logo_url).trim() : defaults.logo_url,
+      header_bg: hexOr(parsed.header_bg, defaults.header_bg),
+      accent_color: hexOr(parsed.accent_color, defaults.accent_color),
+      header_text_color: hexOr(parsed.header_text_color, defaults.header_text_color),
+      footer_text: String(parsed.footer_text || defaults.footer_text).trim(),
+      website_url: String(parsed.website_url || defaults.website_url).trim()
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+async function saveEmailBranding(input) {
+  const current = await getEmailBranding();
+  const hexOr = (val, fb) => /^#[0-9a-fA-F]{6}$/.test(String(val || '').trim()) ? String(val).trim() : fb;
+  const clean = {
+    brand_name: input.brand_name !== undefined ? String(input.brand_name).trim() || 'Docman' : current.brand_name,
+    logo_url: input.logo_url !== undefined ? String(input.logo_url).trim() : current.logo_url,
+    header_bg: input.header_bg !== undefined ? hexOr(input.header_bg, current.header_bg) : current.header_bg,
+    accent_color: input.accent_color !== undefined ? hexOr(input.accent_color, current.accent_color) : current.accent_color,
+    header_text_color: input.header_text_color !== undefined ? hexOr(input.header_text_color, current.header_text_color) : current.header_text_color,
+    footer_text: input.footer_text !== undefined ? String(input.footer_text).trim() : current.footer_text,
+    website_url: input.website_url !== undefined ? String(input.website_url).trim() : current.website_url
+  };
+  const jsonStr = JSON.stringify(clean);
+  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_email_branding' LIMIT 1");
+  if (rows.length) {
+    await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_email_branding'", [jsonStr]);
+  } else {
+    await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_email_branding', ?, NOW(), NOW())", [jsonStr]);
+  }
+  return clean;
+}
+
+function renderBrandedEmailHtml({ branding, recipientName = '', greeting = 'Hello', badgeLabel = 'NOTIFICATION', bodyHtml = '' }) {
+  const b = branding || {
+    brand_name: 'Docman',
+    logo_url: 'https://docman.ae/docman-logo-light.png',
+    header_bg: '#282319',
+    accent_color: '#e4ad16',
+    header_text_color: '#ffffff',
+    footer_text: 'Docman • Dubai, UAE',
+    website_url: 'https://docman.ae'
+  };
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const brandHtml = b.logo_url
+    ? `<img src="${esc(b.logo_url)}" alt="${esc(b.brand_name)}" style="height:34px;max-width:190px;object-fit:contain;display:block;" />`
+    : `<span style="font-size:20px;font-weight:800;letter-spacing:0.5px;color:${b.header_text_color};">${esc(b.brand_name)}</span>`;
+  const siteHost = b.website_url ? b.website_url.replace(/^https?:\/\//i, '').replace(/\/$/, '') : '';
+
+  return `
+  <!DOCTYPE html>
+  <html lang="en">
+  <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+  <body style="margin:0;padding:0;background-color:#f4f2ec;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f2ec;padding:28px 14px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e7e2d8;border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(40,35,25,0.06);">
+            <!-- Luxury Branded Header -->
+            <tr>
+              <td style="background-color:${b.header_bg};padding:22px 30px;border-bottom:3px solid ${b.accent_color};">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                  <tr>
+                    <td align="left" valign="middle">${brandHtml}</td>
+                    <td align="right" valign="middle">
+                      <span style="display:inline-block;padding:5px 11px;border-radius:4px;border:1px solid ${b.accent_color};color:${b.accent_color};font-size:10px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;">
+                        ${esc(badgeLabel)}
+                      </span>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <!-- Main Content -->
+            <tr>
+              <td style="padding:30px 32px 26px 32px;color:#2c2822;font-size:14px;line-height:1.65;">
+                ${recipientName ? `<p style="margin:0 0 16px 0;font-size:15px;color:#282319;">${esc(greeting)} <strong>${esc(recipientName)}</strong>,</p>` : ''}
+                ${bodyHtml}
+              </td>
+            </tr>
+
+            <!-- Refined Corporate Footer -->
+            <tr>
+              <td style="background-color:#faf8f4;border-top:1px solid #ece7dc;padding:18px 32px;">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                  <tr>
+                    <td align="left" style="font-size:12px;font-weight:600;color:#4a443a;">
+                      ${esc(b.footer_text || b.brand_name)}
+                    </td>
+                    <td align="right" style="font-size:12px;">
+                      ${b.website_url ? `<a href="${esc(b.website_url)}" target="_blank" style="color:${b.header_bg};text-decoration:none;font-weight:600;border-bottom:1px solid ${b.accent_color};">${esc(siteHost)}</a>` : ''}
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:8px 0 0 0;font-size:11px;color:#8c8578;line-height:1.45;">
+                  This is an official schedule &amp; workspace notification from ${esc(b.brand_name)}. Please do not reply directly unless requested.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+  </html>`;
+}
+
+function buildExecutiveDetailTable(rows = [], { accentColor = '#e4ad16', headerBg = '#282319', ctaUrl = '', ctaLabel = '' } = {}) {
+  const validRows = (rows || []).filter(r => r && r.label && r.value);
+  const trHtml = validRows.map((r, idx) => `
+    <tr>
+      <td style="padding:10px 14px;width:32%;font-size:11px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:#7a7265;vertical-align:top;${idx < validRows.length - 1 ? 'border-bottom:1px solid #ece7dc;' : ''}">
+        ${r.label}
+      </td>
+      <td style="padding:10px 14px;font-size:13.5px;color:#282319;font-weight:${r.bold ? '700' : '500'};vertical-align:top;${idx < validRows.length - 1 ? 'border-bottom:1px solid #ece7dc;' : ''}">
+        ${r.value}
+      </td>
+    </tr>
+  `).join('');
+
+  const ctaHtml = (ctaUrl && ctaLabel) ? `
+    <div style="margin-top:16px;text-align:left;">
+      <a href="${ctaUrl}" target="_blank" style="display:inline-block;background-color:${headerBg};color:#ffffff;padding:11px 22px;border-radius:6px;text-decoration:none;font-weight:700;font-size:13px;border-bottom:2px solid ${accentColor};letter-spacing:0.2px;">
+        ${ctaLabel}
+      </a>
+    </div>
+  ` : '';
+
+  return `
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0;background-color:#faf8f4;border:1px solid #e7e2d8;border-left:4px solid ${accentColor};border-radius:8px;overflow:hidden;">
+      ${trHtml}
+    </table>
+    ${ctaHtml}
+  `;
+}
+
 async function notifyUsersAndSendEmail({
   workspace_id,
   from_user_id,
@@ -1155,25 +1314,27 @@ async function notifyUsersAndSendEmail({
       try {
         const mailSetup = await getEmailTransporter();
         if (mailSetup) {
+          const branding = await getEmailBranding();
+          const badgeMap = {
+            meeting: action === 'postponed' ? 'MEETING RESCHEDULED' : (action === 'reminder' ? 'MEETING REMINDER' : 'MEETING INVITATION'),
+            task: action === 'reminder' ? 'TASK REMINDER' : (action === 'mention' ? 'MENTION' : 'TASK UPDATE'),
+            project: 'PROJECT UPDATE'
+          };
+          const emailBadge = badgeMap[type] || 'NOTIFICATION';
           for (const rec of recipients) {
             if (!rec.email) continue;
+            const fullName = `${rec.first_name || ''} ${rec.last_name || ''}`.trim();
             const mailPayload = {
-              from: `"${mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
+              from: `"${branding.brand_name || mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
               to: rec.email,
               subject: emailSubject || title,
-              html: `
-                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
-                  <div style="background: #2563eb; color: #ffffff; padding: 16px 24px;">
-                    <h2 style="margin: 0; font-size: 18px;">${mailSetup.companyTitle}</h2>
-                  </div>
-                  <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-                    <p>Hi <strong>${rec.first_name} ${rec.last_name || ''}</strong>,</p>
-                    ${emailHtml || `<p>${message}</p>`}
-                    <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-                    <p style="font-size: 12px; color: #64748b;">Sent automatically by the Task Manager Notification Engine.</p>
-                  </div>
-                </div>
-              `
+              html: renderBrandedEmailHtml({
+                branding,
+                recipientName: fullName,
+                greeting: 'Dear',
+                badgeLabel: emailBadge,
+                bodyHtml: emailHtml || `<p style="margin:0;">${message}</p>`
+              })
             };
             if (icsAttachment) {
               mailPayload.attachments = [{
@@ -1244,24 +1405,19 @@ async function sendEmailToGuests(guestsList = [], { subject, html }) {
   try {
     const mailSetup = await getEmailTransporter();
     if (!mailSetup) return 0;
+    const branding = await getEmailBranding();
     for (const g of validGuests) {
       await mailSetup.transporter.sendMail({
-        from: `"${mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
+        from: `"${branding.brand_name || mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
         to: g.email.trim(),
         subject,
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
-            <div style="background: #059669; color: #ffffff; padding: 16px 24px;">
-              <h2 style="margin: 0; font-size: 18px;">${mailSetup.companyTitle} — Guest Invitation</h2>
-            </div>
-            <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-              <p>Hello <strong>${g.name || g.email}</strong>,</p>
-              ${html}
-              <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-              <p style="font-size: 12px; color: #64748b;">Sent automatically by the Task Manager Meeting Engine.</p>
-            </div>
-          </div>
-        `
+        html: renderBrandedEmailHtml({
+          branding,
+          recipientName: g.name || g.email,
+          greeting: 'Dear',
+          badgeLabel: 'GUEST INVITATION',
+          bodyHtml: html
+        })
       });
       count++;
       cronState.emailsDispatched++;
@@ -4724,8 +4880,38 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       }
     }).catch(() => {});
 
-    // Send In-App, WhatsApp & Mode-Tailored Email Invitations (with .ics calendar attachment) to Team Members & External Guests
+    // Send In-App, WhatsApp & Branded Executive Email Invitations (with .ics calendar attachment)
     const recBadge = is_recurring ? ` (Auto-Recurring ${String(recurring_frequency).toUpperCase()})` : '';
+    const emailBrand = await getEmailBranding();
+    const isOnlineUrl = modeTpl.mode === 'online' && /^https?:\/\//i.test(modeTpl.detail);
+    const isMapUrl = modeTpl.mode === 'on_location' && /^https?:\/\//i.test(modeTpl.detail);
+    const modeDetailRow = modeTpl.detail
+      ? {
+          label: modeTpl.mode === 'online' ? 'Meeting Link' : (modeTpl.mode === 'on_call' ? 'Call Number' : 'Venue / Location'),
+          value: isOnlineUrl
+            ? `<a href="${modeTpl.detail}" target="_blank" style="color:${emailBrand.header_bg};font-weight:700;text-decoration:underline;">${modeTpl.detail}</a>`
+            : (isMapUrl
+              ? `<a href="${modeTpl.detail}" target="_blank" style="color:${emailBrand.header_bg};font-weight:700;text-decoration:underline;">View Location Map ↗</a>`
+              : modeTpl.detail)
+        }
+      : null;
+
+    const teamDetailCard = buildExecutiveDetailTable([
+      { label: 'Agenda', value: title.trim(), bold: true },
+      { label: 'Meeting Mode', value: modeTpl.label, bold: true },
+      modeDetailRow,
+      { label: 'Date', value: meeting_date, bold: true },
+      { label: 'Time Slot', value: `${formatTime12h(start_time)} – ${formatTime12h(end_time)} (UAE GMT+4)`, bold: true },
+      { label: 'Scope', value: `${scopeLabel}${is_recurring ? ` • Recurring (${recurring_frequency})` : ''}` },
+      normalizedGuests.length ? { label: 'Invited Guests', value: normalizedGuests.map(g => g.name).join(', ') } : null,
+      agenda_notes ? { label: 'Notes', value: agenda_notes } : null
+    ], {
+      accentColor: emailBrand.accent_color,
+      headerBg: emailBrand.header_bg,
+      ctaUrl: isOnlineUrl ? modeTpl.detail : (isMapUrl ? modeTpl.detail : ''),
+      ctaLabel: isOnlineUrl ? 'Join Online Meeting →' : (isMapUrl ? 'Open Location Map →' : '')
+    });
+
     if (finalUserIds.length > 0) {
       notifyUsersAndSendEmail({
         workspace_id: wsId,
@@ -4735,19 +4921,11 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         action: 'assigned',
         title: `${modeTpl.icon} ${scopeLabel} (${modeTpl.shortLabel}): ${title.trim()}${recBadge}`,
         message: `${actorName} scheduled ${scopeLabel.toLowerCase()} "${title.trim()}" on ${meeting_date} (${formatTime12h(start_time)} - ${formatTime12h(end_time)}). ${modeTpl.plainTextLine}. Please attend on time.`,
-        emailSubject: `${modeTpl.icon} [${modeTpl.shortLabel} • ${scopeLabel}] ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})${recBadge}`,
+        emailSubject: `[${modeTpl.shortLabel}] ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})${recBadge}`,
         emailHtml: `
-          <p><strong>${actorName}</strong> has scheduled a <strong>${modeTpl.label}</strong> (${scopeLabel})${is_recurring ? ` set to auto-recur <strong>${recurring_frequency}</strong>` : ''} and requested your attendance:</p>
-          <div style="background: ${modeTpl.emailBoxBg}; padding: 16px; border-left: 4px solid ${modeTpl.emailBorderColor}; margin: 14px 0; border-radius: 6px;">
-            <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${title.trim()}</p>
-            ${modeTpl.emailModeHtml}
-            <p style="margin: 0 0 6px 0;"><strong>Meeting Scope:</strong> ${scopeLabel} ${is_recurring ? `• 🔁 Auto-Recurring (${recurring_frequency})` : ''}</p>
-            <p style="margin: 0 0 6px 0;"><strong>Date:</strong> ${meeting_date}</p>
-            <p style="margin: 0;"><strong>Time Slot:</strong> ${formatTime12h(start_time)} – ${formatTime12h(end_time)}</p>
-            ${normalizedGuests.length ? `<p style="margin: 6px 0 0 0;"><strong>Invited Guests:</strong> ${normalizedGuests.map(g => g.name).join(', ')}</p>` : ''}
-            ${agenda_notes ? `<p style="margin: 8px 0 0 0;"><strong>Agenda Notes:</strong> ${agenda_notes}</p>` : ''}
-          </div>
-          <p style="font-size: 13px; color: #334155;">An <strong>invite.ics</strong> calendar file is attached — click it to add directly to Google Calendar, Outlook, Zoho, or Apple Calendar.</p>
+          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${actorName}</strong> has scheduled a <strong>${modeTpl.label}</strong>${is_recurring ? ` (${recurring_frequency} recurring)` : ''} and requests your attendance.</p>
+          ${teamDetailCard}
+          <p style="margin:14px 0 0 0;font-size:12.5px;color:#6b655a;">A calendar file (<strong>invite.ics</strong>) is attached so you can add this session directly to Google Calendar, Outlook, or Apple Calendar.</p>
         `,
         icsAttachment: icsInvite,
         user_ids: finalUserIds,
@@ -4756,18 +4934,26 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
     }
 
     if (Boolean(send_email_notification) && normalizedGuests.length > 0) {
+      const guestDetailCard = buildExecutiveDetailTable([
+        { label: 'Meeting', value: title.trim(), bold: true },
+        { label: 'Format', value: modeTpl.label, bold: true },
+        modeDetailRow,
+        { label: 'Date', value: meeting_date, bold: true },
+        { label: 'Time Slot', value: `${formatTime12h(start_time)} – ${formatTime12h(end_time)} (UAE GMT+4)`, bold: true },
+        agenda_notes ? { label: 'Agenda', value: agenda_notes } : null
+      ], {
+        accentColor: emailBrand.accent_color,
+        headerBg: emailBrand.header_bg,
+        ctaUrl: isOnlineUrl ? modeTpl.detail : (isMapUrl ? modeTpl.detail : ''),
+        ctaLabel: isOnlineUrl ? 'Join Online Meeting →' : (isMapUrl ? 'View Location Map →' : '')
+      });
+
       sendEmailToGuests(normalizedGuests, {
-        subject: `${modeTpl.icon} [${modeTpl.shortLabel} Invitation] ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})`,
+        subject: `Meeting Invitation: ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})`,
         html: `
-          <p><strong>${actorName}</strong> has invited you as a guest to the following <strong>${modeTpl.label}</strong>:</p>
-          <div style="background: ${modeTpl.emailBoxBg}; padding: 16px; border-left: 4px solid ${modeTpl.emailBorderColor}; margin: 14px 0; border-radius: 6px;">
-            <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${title.trim()}</p>
-            ${modeTpl.emailModeHtml}
-            <p style="margin: 0 0 6px 0;"><strong>Date:</strong> ${meeting_date}</p>
-            <p style="margin: 0;"><strong>Time Slot:</strong> ${formatTime12h(start_time)} – ${formatTime12h(end_time)}</p>
-            ${agenda_notes ? `<p style="margin: 8px 0 0 0;"><strong>Agenda Notes:</strong> ${agenda_notes}</p>` : ''}
-          </div>
-          <p style="font-size: 13px; color: #334155;">You will also receive an automated email reminder 1 day prior to the meeting.</p>
+          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${actorName}</strong> has invited you to attend the following <strong>${modeTpl.label}</strong>.</p>
+          ${guestDetailCard}
+          <p style="margin:14px 0 0 0;font-size:12.5px;color:#6b655a;">We look forward to speaking with you. A reminder will also be sent 24 hours prior to the session.</p>
         `
       });
     }
@@ -6870,17 +7056,28 @@ app.post('/api/email-settings/test', authMiddleware, async (req, res) => {
     if (!mailSetup) {
       return res.status(400).json({ error: true, message: 'SMTP settings are incomplete. Please save valid SMTP settings first.' });
     }
+    const branding = await getEmailBranding();
+    const testDetailCard = buildExecutiveDetailTable([
+      { label: 'Brand', value: branding.brand_name, bold: true },
+      { label: 'Theme Colors', value: `Header ${branding.header_bg} &bull; Accent ${branding.accent_color}` },
+      { label: 'Recipient', value: testTo },
+      { label: 'Status', value: 'SMTP delivery & branded template verified', bold: true }
+    ], { accentColor: branding.accent_color, headerBg: branding.header_bg });
+
     await mailSetup.transporter.sendMail({
-      from: `"${mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
+      from: `"${branding.brand_name || mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
       to: testTo,
-      subject: `✅ SMTP Test Email — ${mailSetup.companyTitle}`,
-      html: `
-        <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
-          <h3 style="color: #2563eb; margin-top: 0;">SMTP Connection Successful!</h3>
-          <p>Your Node.js Task Manager SMTP configuration is working properly.</p>
-          <p style="font-size: 12px; color: #64748b;">Sent to: ${testTo}</p>
-        </div>
-      `
+      subject: `${branding.brand_name} — Branded Email Preview & SMTP Verification`,
+      html: renderBrandedEmailHtml({
+        branding,
+        recipientName: `${req.user.first_name || ''} ${req.user.last_name || ''}`.trim() || testTo,
+        greeting: 'Dear',
+        badgeLabel: 'BRANDED PREVIEW',
+        bodyHtml: `
+          <p style="margin:0 0 8px 0;color:#4a443a;">Your executive email template and SMTP configuration are live and verified. All outgoing meeting invitations, reminders, and workspace updates will use this exact corporate style.</p>
+          ${testDetailCard}
+        `
+      })
     });
     res.json({ error: false, message: `Test email successfully sent to ${testTo}` });
   } catch (err) {
@@ -7956,6 +8153,28 @@ async function saveMeetingDefaults(input) {
   }
   return clean;
 }
+
+app.get('/api/email-branding', authMiddleware, async (req, res) => {
+  try {
+    const emailBranding = await getEmailBranding();
+    res.json({ error: false, emailBranding });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.put('/api/email-branding', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Super Admin and Admin can configure Email Branding.' });
+  }
+  try {
+    const saved = await saveEmailBranding(req.body || {});
+    addCronLog('SETTINGS', `Updated Email Branding (${saved.brand_name} • Header ${saved.header_bg} • Accent ${saved.accent_color})`);
+    res.json({ error: false, message: 'Email Branding & Theme saved! All outgoing emails will now use this style.', emailBranding: saved });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
 
 app.get('/api/meeting-defaults', authMiddleware, async (req, res) => {
   try {

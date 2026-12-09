@@ -2145,6 +2145,11 @@
                 <span>📍 Meeting Defaults</span>
                 <span id="settings-dot-meeting-defaults" class="w-2 h-2 rounded-full bg-slate-300"></span>
               </button>
+              <button type="button" id="settings-tab-btn-branding" onclick="switchSettingsSubtab('branding')"
+                class="settings-subtab-btn px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">
+                <span>🎨 Email Branding</span>
+                <span id="settings-dot-branding" class="w-2 h-2 rounded-full bg-amber-400"></span>
+              </button>
             </div>
           </div>
 
@@ -2708,6 +2713,135 @@
               <div class="pt-4 border-t border-slate-200 dark:border-slate-700 flex justify-end">
                 <button type="submit" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-sm">
                   💾 Save Meeting Defaults
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- PANEL 6: EMAIL BRANDING & THEME (LOGO, COLORS & LIVE PREVIEW) -->
+          <div id="settings-panel-branding" class="settings-subpanel hidden max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-amber-200 dark:border-amber-900/60 shadow-sm overflow-hidden">
+            <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-amber-50/60 dark:bg-amber-950/20 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>🎨 Email Branding, Logo &amp; Executive Color Theme</span>
+                </h3>
+                <p class="text-xs text-slate-500 mt-0.5">
+                  Customize the company logo, header color, accent color, and signature for all outgoing Meeting Invitations, Guest Emails, Reminders, and Task Notifications.
+                </p>
+              </div>
+              <span class="px-2.5 py-1 rounded bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold">Applies to All Emails</span>
+            </div>
+
+            <form id="email-branding-form" autocomplete="off" class="p-6 space-y-5 text-xs">
+              <!-- 1-Click Theme Presets -->
+              <div class="space-y-1.5">
+                <div class="font-bold text-slate-700 dark:text-slate-200">Quick Color Theme Presets</div>
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" onclick="applyEmailBrandPreset('#282319', '#e4ad16', '#ffffff')"
+                    class="px-3 py-1.5 rounded-lg border border-amber-300 bg-[#282319] text-[#e4ad16] font-bold text-[11px] hover:opacity-90">
+                    ✨ Docman Executive (#282319 + #e4ad16)
+                  </button>
+                  <button type="button" onclick="applyEmailBrandPreset('#e4ad16', '#282319', '#282319')"
+                    class="px-3 py-1.5 rounded-lg border border-[#282319] bg-[#e4ad16] text-[#282319] font-bold text-[11px] hover:opacity-90">
+                    ☀️ Docman Gold (#e4ad16 + #282319)
+                  </button>
+                  <button type="button" onclick="applyEmailBrandPreset('#0f172a', '#2563eb', '#ffffff')"
+                    class="px-3 py-1.5 rounded-lg border border-slate-300 bg-[#0f172a] text-white font-semibold text-[11px] hover:opacity-90">
+                    🏢 Corporate Slate
+                  </button>
+                  <button type="button" onclick="applyEmailBrandPreset('#064e3b', '#10b981', '#ffffff')"
+                    class="px-3 py-1.5 rounded-lg border border-emerald-300 bg-[#064e3b] text-white font-semibold text-[11px] hover:opacity-90">
+                    🌿 Modern Emerald
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <!-- Left: Controls (6 cols) -->
+                <div class="lg:col-span-6 space-y-3.5">
+                  <div>
+                    <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Company / Brand Name</label>
+                    <input type="text" id="eb-brand-name" value="Docman" oninput="updateEmailBrandLivePreview()"
+                      class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold" />
+                  </div>
+
+                  <div>
+                    <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Logo URL (PNG / Light Logo for Dark Header)</label>
+                    <input type="url" id="eb-logo-url" value="https://docman.ae/docman-logo-light.png" oninput="updateEmailBrandLivePreview()"
+                      placeholder="https://docman.ae/docman-logo-light.png"
+                      class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono text-[11px]" />
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-3">
+                    <div>
+                      <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Header Background</label>
+                      <div class="flex items-center gap-2">
+                        <input type="color" id="eb-header-bg-picker" value="#282319" oninput="syncBrandColorInput('eb-header-bg', this.value)"
+                          class="w-9 h-9 rounded cursor-pointer border border-slate-300" />
+                        <input type="text" id="eb-header-bg" value="#282319" oninput="syncBrandColorPicker('eb-header-bg-picker', this.value)"
+                          class="flex-1 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                      </div>
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Accent / Highlight</label>
+                      <div class="flex items-center gap-2">
+                        <input type="color" id="eb-accent-picker" value="#e4ad16" oninput="syncBrandColorInput('eb-accent-color', this.value)"
+                          class="w-9 h-9 rounded cursor-pointer border border-slate-300" />
+                        <input type="text" id="eb-accent-color" value="#e4ad16" oninput="syncBrandColorPicker('eb-accent-picker', this.value)"
+                          class="flex-1 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-3">
+                    <div>
+                      <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Footer Signature</label>
+                      <input type="text" id="eb-footer-text" value="Docman • Dubai, UAE" oninput="updateEmailBrandLivePreview()"
+                        class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600" />
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Website URL</label>
+                      <input type="url" id="eb-website-url" value="https://docman.ae" oninput="updateEmailBrandLivePreview()"
+                        class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono text-[11px]" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Right: Live Email Preview (6 cols) -->
+                <div class="lg:col-span-6">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Live Email Preview</div>
+                  <div class="p-3 rounded-xl bg-[#f4f2ec] border border-slate-200">
+                    <div class="bg-white rounded-lg overflow-hidden border border-[#e7e2d8] shadow-sm">
+                      <div id="eb-prev-header" style="background:#282319;border-bottom:3px solid #e4ad16;" class="px-4 py-3 flex items-center justify-between gap-2">
+                        <img id="eb-prev-logo" src="https://docman.ae/docman-logo-light.png" alt="Logo" class="h-7 max-w-[130px] object-contain" onerror="this.style.display='none'" />
+                        <span id="eb-prev-badge" style="border:1px solid #e4ad16;color:#e4ad16;" class="px-2 py-0.5 rounded text-[9px] font-bold tracking-widest uppercase">MEETING INVITATION</span>
+                      </div>
+                      <div class="p-4 text-[11px] text-[#2c2822] space-y-2.5">
+                        <div>Dear <strong>Haris Docman</strong>,</div>
+                        <div class="text-[#4a443a]">A scheduled <strong>On-Location (In-Person)</strong> session has been confirmed.</div>
+                        <div id="eb-prev-card" style="background:#faf8f4;border:1px solid #e7e2d8;border-left:3px solid #e4ad16;" class="rounded-md p-2.5 space-y-1 text-[10.5px]">
+                          <div class="flex justify-between"><span class="uppercase font-bold text-[#7a7265] text-[9px]">Agenda</span><strong>Executive Review</strong></div>
+                          <div class="flex justify-between"><span class="uppercase font-bold text-[#7a7265] text-[9px]">Time Slot</span><strong>11:30 AM – 12:00 PM</strong></div>
+                          <div class="flex justify-between"><span class="uppercase font-bold text-[#7a7265] text-[9px]">Venue</span><strong>Docman Office, Dubai</strong></div>
+                        </div>
+                        <span id="eb-prev-cta" style="background:#282319;color:#fff;border-bottom:2px solid #e4ad16;" class="inline-block px-3 py-1.5 rounded text-[10px] font-bold">Open Meeting Details →</span>
+                      </div>
+                      <div class="px-4 py-2.5 bg-[#faf8f4] border-t border-[#ece7dc] flex items-center justify-between text-[10px] text-[#4a443a]">
+                        <strong id="eb-prev-footer">Docman • Dubai, UAE</strong>
+                        <span id="eb-prev-site" class="underline">docman.ae</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-4 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                <button type="button" onclick="sendTestSmtpEmail()"
+                  class="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-800 dark:text-white font-semibold">
+                  ✉ Send Branded Test Email to Me
+                </button>
+                <button type="submit" class="px-5 py-2 rounded-lg bg-[#282319] hover:opacity-90 text-[#e4ad16] font-bold shadow-sm">
+                  💾 Save Email Branding &amp; Theme
                 </button>
               </div>
             </form>

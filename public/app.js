@@ -6110,12 +6110,13 @@ window.closeDiscussionModal = function() {
 window.loadEmailSettings = async function() {
   if (!state.user?.isStrictAdmin) return;
   try {
-    const [res, waRes, gcalRes, aiRes, mdRes] = await Promise.all([
+    const [res, waRes, gcalRes, aiRes, mdRes, ebRes] = await Promise.all([
       apiFetch('/api/email-settings'),
       apiFetch('/api/whatsapp-settings').catch(() => null),
       apiFetch('/api/google-calendar/settings').catch(() => null),
       apiFetch('/api/ai-settings').catch(() => null),
-      apiFetch('/api/meeting-defaults').catch(() => null)
+      apiFetch('/api/meeting-defaults').catch(() => null),
+      apiFetch('/api/email-branding').catch(() => null)
     ]);
     const es = res.emailSettings || {};
     document.getElementById('es-smtp-host').value = es.smtp_host || '';
@@ -6241,6 +6242,20 @@ window.loadEmailSettings = async function() {
       }
     }
 
+    if (ebRes && ebRes.emailBranding) {
+      const eb = ebRes.emailBranding;
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      setVal('eb-brand-name', eb.brand_name || 'Docman');
+      setVal('eb-logo-url', eb.logo_url !== undefined ? eb.logo_url : 'https://docman.ae/docman-logo-light.png');
+      setVal('eb-header-bg', eb.header_bg || '#282319');
+      setVal('eb-header-bg-picker', eb.header_bg || '#282319');
+      setVal('eb-accent-color', eb.accent_color || '#e4ad16');
+      setVal('eb-accent-picker', eb.accent_color || '#e4ad16');
+      setVal('eb-footer-text', eb.footer_text || 'Docman • Dubai, UAE');
+      setVal('eb-website-url', eb.website_url || 'https://docman.ae');
+      updateEmailBrandLivePreview();
+    }
+
     // Update live status dots on the Settings sub-tabs
     const setDot = (id, active) => {
       const dot = document.getElementById(id);
@@ -6254,20 +6269,84 @@ window.loadEmailSettings = async function() {
     setDot('settings-dot-gcal', Boolean(gcalRes?.googleCalendarSettings?.connected));
     setDot('settings-dot-ai', Boolean(aiRes?.aiSettings?.enabled && aiRes?.aiSettings?.has_api_key));
     setDot('settings-dot-meeting-defaults', Boolean(mdRes?.meetingDefaults?.default_location || mdRes?.meetingDefaults?.default_office_phone || mdRes?.meetingDefaults?.default_online_link));
+    setDot('settings-dot-branding', Boolean(ebRes?.emailBranding?.logo_url || ebRes?.emailBranding?.header_bg));
   } catch (err) {
     showToast(err.message, 'error');
   }
 };
 
+window.syncBrandColorInput = function(textId, hexVal) {
+  const el = document.getElementById(textId);
+  if (el) el.value = hexVal;
+  updateEmailBrandLivePreview();
+};
+
+window.syncBrandColorPicker = function(pickerId, hexVal) {
+  if (/^#[0-9a-fA-F]{6}$/.test(String(hexVal || '').trim())) {
+    const el = document.getElementById(pickerId);
+    if (el) el.value = hexVal.trim();
+  }
+  updateEmailBrandLivePreview();
+};
+
+window.applyEmailBrandPreset = function(headerBg, accentColor) {
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('eb-header-bg', headerBg);
+  setVal('eb-header-bg-picker', headerBg);
+  setVal('eb-accent-color', accentColor);
+  setVal('eb-accent-picker', accentColor);
+  updateEmailBrandLivePreview();
+};
+
+window.updateEmailBrandLivePreview = function() {
+  const headerBg = document.getElementById('eb-header-bg')?.value.trim() || '#282319';
+  const accent = document.getElementById('eb-accent-color')?.value.trim() || '#e4ad16';
+  const logoUrl = document.getElementById('eb-logo-url')?.value.trim() || '';
+  const footerText = document.getElementById('eb-footer-text')?.value.trim() || 'Docman • Dubai, UAE';
+  const websiteUrl = document.getElementById('eb-website-url')?.value.trim() || '';
+
+  const pHead = document.getElementById('eb-prev-header');
+  if (pHead) {
+    pHead.style.background = headerBg;
+    pHead.style.borderBottom = `3px solid ${accent}`;
+  }
+  const pLogo = document.getElementById('eb-prev-logo');
+  if (pLogo) {
+    if (logoUrl) {
+      pLogo.src = logoUrl;
+      pLogo.style.display = 'block';
+    } else {
+      pLogo.style.display = 'none';
+    }
+  }
+  const pBadge = document.getElementById('eb-prev-badge');
+  if (pBadge) {
+    pBadge.style.borderColor = accent;
+    pBadge.style.color = accent;
+  }
+  const pCard = document.getElementById('eb-prev-card');
+  if (pCard) pCard.style.borderLeft = `3px solid ${accent}`;
+  const pCta = document.getElementById('eb-prev-cta');
+  if (pCta) {
+    pCta.style.background = headerBg;
+    pCta.style.borderBottom = `2px solid ${accent}`;
+  }
+  const pFoot = document.getElementById('eb-prev-footer');
+  if (pFoot) pFoot.textContent = footerText;
+  const pSite = document.getElementById('eb-prev-site');
+  if (pSite) pSite.textContent = websiteUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+};
+
 window.switchSettingsSubtab = function(subtab) {
-  const valid = ['smtp', 'whatsapp', 'gcal', 'ai', 'meeting-defaults'];
+  const valid = ['smtp', 'whatsapp', 'gcal', 'ai', 'meeting-defaults', 'branding'];
   const target = valid.includes(subtab) ? subtab : 'smtp';
   const activeColors = {
     smtp: 'bg-blue-600 text-white shadow-sm border border-blue-600',
     whatsapp: 'bg-emerald-600 text-white shadow-sm border border-emerald-600',
     gcal: 'bg-blue-600 text-white shadow-sm border border-blue-600',
     ai: 'bg-indigo-600 text-white shadow-sm border border-indigo-600',
-    'meeting-defaults': 'bg-emerald-600 text-white shadow-sm border border-emerald-600'
+    'meeting-defaults': 'bg-emerald-600 text-white shadow-sm border border-emerald-600',
+    branding: 'bg-[#282319] text-[#e4ad16] shadow-sm border border-[#282319]'
   };
   const inactiveCls = 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700';
 
@@ -8085,6 +8164,29 @@ function bindEvents() {
       });
       if (res.meetingDefaults) state.meetingDefaults = res.meetingDefaults;
       showToast(res.message || 'Meeting defaults saved!');
+      await loadEmailSettings();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Email Branding & Theme Form
+  document.getElementById('email-branding-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      brand_name: document.getElementById('eb-brand-name')?.value.trim() || 'Docman',
+      logo_url: document.getElementById('eb-logo-url')?.value.trim() || '',
+      header_bg: document.getElementById('eb-header-bg')?.value.trim() || '#282319',
+      accent_color: document.getElementById('eb-accent-color')?.value.trim() || '#e4ad16',
+      footer_text: document.getElementById('eb-footer-text')?.value.trim() || 'Docman • Dubai, UAE',
+      website_url: document.getElementById('eb-website-url')?.value.trim() || 'https://docman.ae'
+    };
+    try {
+      const res = await apiFetch('/api/email-branding', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      showToast(res.message || 'Email Branding saved!');
       await loadEmailSettings();
     } catch (err) {
       showToast(err.message, 'error');
