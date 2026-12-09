@@ -2140,6 +2140,11 @@
                 <span>🤖 AI MoM Compiler</span>
                 <span id="settings-dot-ai" class="w-2 h-2 rounded-full bg-slate-300"></span>
               </button>
+              <button type="button" id="settings-tab-btn-meeting-defaults" onclick="switchSettingsSubtab('meeting-defaults')"
+                class="settings-subtab-btn px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700">
+                <span>📍 Meeting Defaults</span>
+                <span id="settings-dot-meeting-defaults" class="w-2 h-2 rounded-full bg-slate-300"></span>
+              </button>
             </div>
           </div>
 
@@ -2638,6 +2643,75 @@
               </div>
             </form>
           </div>
+
+          <!-- PANEL 5: MEETING DEFAULTS (OFFICE LOCATION, OFFICE PHONE & DEFAULT ONLINE LINK) -->
+          <div id="settings-panel-meeting-defaults" class="settings-subpanel hidden max-w-4xl bg-white dark:bg-slate-800 rounded-xl border border-emerald-200 dark:border-emerald-900/60 shadow-sm overflow-hidden">
+            <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-emerald-50/60 dark:bg-emerald-950/20 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>📍 Default Meeting Location, Office Number &amp; Online Link</span>
+                </h3>
+                <p class="text-xs text-slate-500 mt-0.5">
+                  Values saved here automatically pre-fill whenever anyone schedules a meeting (On-Location, Online, or On-Call) — saving time and keeping invites consistent.
+                </p>
+              </div>
+              <span id="md-status-pill" class="px-2.5 py-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">Not Set</span>
+            </div>
+
+            <form id="meeting-defaults-form" autocomplete="off" class="p-6 space-y-4 text-xs">
+              <div>
+                <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Default Meeting Mode When Opening "+ Schedule Meeting"</label>
+                <select id="md-default-mode" class="w-full sm:w-72 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold">
+                  <option value="on_location">📍 On-Location (In-Person)</option>
+                  <option value="online">💻 Online (Video Meeting)</option>
+                  <option value="on_call">📞 On-Call (Phone / Audio)</option>
+                </select>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">📍 Default Office Location / Venue</label>
+                  <input type="text" id="md-default-location" placeholder="e.g. Docman Office — Main Conference Room, Dubai"
+                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600" />
+                  <p class="text-[10px] text-slate-400 mt-1">Auto-fills when <strong>On-Location</strong> is selected.</p>
+                </div>
+
+                <div>
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">📞 Default Office Phone / Call Number</label>
+                  <input type="text" id="md-default-phone" placeholder="e.g. +971 4 123 4567"
+                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                  <p class="text-[10px] text-slate-400 mt-1">Auto-fills when <strong>On-Call</strong> is selected.</p>
+                </div>
+
+                <div class="sm:col-span-2">
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">💻 Default Online Meeting Link (Optional)</label>
+                  <input type="text" id="md-default-online" placeholder="e.g. https://meet.google.com/xxx-yyyy-zzz (permanent room link)"
+                    class="w-full px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono" />
+                  <p class="text-[10px] text-slate-400 mt-1">Auto-fills when <strong>Online</strong> is selected.</p>
+                </div>
+
+                <div>
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">🏢 Additional Saved Rooms / Locations (Optional)</label>
+                  <textarea id="md-extra-locations" rows="2" placeholder="One per line or comma-separated, e.g.&#10;CEO Cabin&#10;Board Room B"
+                    class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600"></textarea>
+                  <p class="text-[10px] text-slate-400 mt-1">Shown as 1-click quick chips while booking On-Location meetings.</p>
+                </div>
+
+                <div>
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">☎️ Additional Saved Call Numbers (Optional)</label>
+                  <textarea id="md-extra-phones" rows="2" placeholder="One per line or comma-separated, e.g.&#10;+971 50 123 4567 (Sales Desk)"
+                    class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-mono"></textarea>
+                  <p class="text-[10px] text-slate-400 mt-1">Shown as 1-click quick chips while booking On-Call meetings.</p>
+                </div>
+              </div>
+
+              <div class="pt-4 border-t border-slate-200 dark:border-slate-700 flex justify-end">
+                <button type="submit" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-sm">
+                  💾 Save Meeting Defaults
+                </button>
+              </div>
+            </form>
+          </div>
         </section>
 
       </div>
@@ -3132,6 +3206,7 @@
                   <label id="mt-mode-detail-label" class="block text-[10px] font-semibold text-slate-500 mb-1">📍 Venue / Office Room / Address (Optional)</label>
                   <input type="text" id="mt-mode-detail" placeholder="e.g. Docman Office — Conference Room A, Dubai"
                     class="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600" />
+                  <div id="mt-mode-quick-chips" class="hidden flex flex-wrap gap-1.5 mt-1.5"></div>
                   <p id="mt-mode-detail-hint" class="text-[10px] text-slate-400 mt-1">Sends an In-Person Meeting email, WhatsApp &amp; Google Calendar location invite.</p>
                 </div>
               </div>

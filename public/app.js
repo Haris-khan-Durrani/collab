@@ -2585,7 +2585,19 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
 
     setMeetingRecurrence('none');
     setMeetingScope(preselectedScope);
-    setMeetingMode('on_location', '');
+    const md = state.meetingDefaults || {};
+    const defMode = md.default_mode || 'on_location';
+    setMeetingMode(defMode, null, true);
+    if (!state.meetingDefaults) {
+      apiFetch('/api/meeting-defaults').then(r => {
+        if (r && r.meetingDefaults) {
+          state.meetingDefaults = r.meetingDefaults;
+          if (!document.getElementById('mt-edit-id')?.value && !(document.getElementById('mt-mode-detail')?.value || '').trim()) {
+            setMeetingMode(r.meetingDefaults.default_mode || 'on_location', null, true);
+          }
+        }
+      }).catch(() => {});
+    }
     draftMeetingGuests = [];
     renderDraftGuestPills();
     renderMeetingClientCheckboxes();
@@ -2668,7 +2680,7 @@ window.syncMeetingDateTimeMinAndPresets = function(isEditMode = null) {
   });
 };
 
-window.setMeetingMode = function(mode, presetDetail = null) {
+window.setMeetingMode = function(mode, presetDetail = null, forceAutoFill = false) {
   const valid = ['on_location', 'online', 'on_call'];
   const target = valid.includes(mode) ? mode : 'on_location';
   const hiddenEl = document.getElementById('mt-mode');
@@ -2689,6 +2701,17 @@ window.setMeetingMode = function(mode, presetDetail = null) {
   const labelEl = document.getElementById('mt-mode-detail-label');
   const inputEl = document.getElementById('mt-mode-detail');
   const hintEl = document.getElementById('mt-mode-detail-hint');
+  const chipsEl = document.getElementById('mt-mode-quick-chips');
+  const md = state.meetingDefaults || {};
+
+  const defaultForMode = target === 'on_location'
+    ? (md.default_location || '')
+    : (target === 'on_call' ? (md.default_office_phone || '') : (md.default_online_link || ''));
+
+  const knownDefaults = new Set(
+    [md.default_location, md.default_office_phone, md.default_online_link, ...(md.extra_locations || []), ...(md.extra_phones || [])]
+      .map(s => String(s || '').trim()).filter(Boolean)
+  );
 
   const meta = {
     on_location: {
@@ -2711,9 +2734,44 @@ window.setMeetingMode = function(mode, presetDetail = null) {
   if (labelEl) labelEl.textContent = meta.label;
   if (inputEl) {
     inputEl.placeholder = meta.placeholder;
-    if (presetDetail !== null) inputEl.value = presetDetail;
+    if (presetDetail !== null) {
+      inputEl.value = presetDetail;
+    } else if (forceAutoFill || !inputEl.value.trim() || knownDefaults.has(inputEl.value.trim())) {
+      inputEl.value = defaultForMode;
+    }
   }
   if (hintEl) hintEl.textContent = meta.hint;
+
+  // Render 1-click saved location / phone / link chips
+  if (chipsEl) {
+    let options = [];
+    if (target === 'on_location') {
+      options = [md.default_location, ...(md.extra_locations || [])].filter(Boolean);
+    } else if (target === 'on_call') {
+      options = [md.default_office_phone, ...(md.extra_phones || [])].filter(Boolean);
+    } else if (target === 'online' && md.default_online_link) {
+      options = [md.default_online_link];
+    }
+    const uniqueOpts = [...new Set(options.map(s => String(s).trim()).filter(Boolean))];
+    if (uniqueOpts.length > 0) {
+      chipsEl.innerHTML = `<span class="text-[10px] font-bold text-slate-400 self-center">Saved:</span>` +
+        uniqueOpts.map(val => `
+          <button type="button" onclick="pickMeetingModeChip(this.dataset.val)" data-val="${escapeHtml(val)}"
+            class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-[10px] font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[220px]">
+            ${escapeHtml(val)}
+          </button>
+        `).join('');
+      chipsEl.classList.remove('hidden');
+    } else {
+      chipsEl.innerHTML = '';
+      chipsEl.classList.add('hidden');
+    }
+  }
+};
+
+window.pickMeetingModeChip = function(val) {
+  const inputEl = document.getElementById('mt-mode-detail');
+  if (inputEl) inputEl.value = val || '';
 };
 
 function formatMeetingModeBadge(mode, detail = '') {
@@ -6052,11 +6110,12 @@ window.closeDiscussionModal = function() {
 window.loadEmailSettings = async function() {
   if (!state.user?.isStrictAdmin) return;
   try {
-    const [res, waRes, gcalRes, aiRes] = await Promise.all([
+    const [res, waRes, gcalRes, aiRes, mdRes] = await Promise.all([
       apiFetch('/api/email-settings'),
       apiFetch('/api/whatsapp-settings').catch(() => null),
       apiFetch('/api/google-calendar/settings').catch(() => null),
-      apiFetch('/api/ai-settings').catch(() => null)
+      apiFetch('/api/ai-settings').catch(() => null),
+      apiFetch('/api/meeting-defaults').catch(() => null)
     ]);
     const es = res.emailSettings || {};
     document.getElementById('es-smtp-host').value = es.smtp_host || '';
@@ -6156,6 +6215,32 @@ window.loadEmailSettings = async function() {
       }
     }
 
+    if (mdRes && mdRes.meetingDefaults) {
+      const md = mdRes.meetingDefaults;
+      state.meetingDefaults = md;
+      const mMode = document.getElementById('md-default-mode');
+      if (mMode) mMode.value = md.default_mode || 'on_location';
+      const mLoc = document.getElementById('md-default-location');
+      if (mLoc) mLoc.value = md.default_location || '';
+      const mPhone = document.getElementById('md-default-phone');
+      if (mPhone) mPhone.value = md.default_office_phone || '';
+      const mOnline = document.getElementById('md-default-online');
+      if (mOnline) mOnline.value = md.default_online_link || '';
+      const mExLoc = document.getElementById('md-extra-locations');
+      if (mExLoc) mExLoc.value = (md.extra_locations || []).join('\n');
+      const mExPh = document.getElementById('md-extra-phones');
+      if (mExPh) mExPh.value = (md.extra_phones || []).join('\n');
+
+      const mdReady = Boolean(md.default_location || md.default_office_phone || md.default_online_link);
+      const mdPill = document.getElementById('md-status-pill');
+      if (mdPill) {
+        mdPill.textContent = mdReady ? 'Configured • Auto-Fill Active' : 'Not Set';
+        mdPill.className = mdReady
+          ? 'px-2.5 py-1 rounded bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold'
+          : 'px-2.5 py-1 rounded bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold';
+      }
+    }
+
     // Update live status dots on the Settings sub-tabs
     const setDot = (id, active) => {
       const dot = document.getElementById(id);
@@ -6168,19 +6253,21 @@ window.loadEmailSettings = async function() {
     setDot('settings-dot-whatsapp', Boolean(waRes?.whatsappSettings?.enabled));
     setDot('settings-dot-gcal', Boolean(gcalRes?.googleCalendarSettings?.connected));
     setDot('settings-dot-ai', Boolean(aiRes?.aiSettings?.enabled && aiRes?.aiSettings?.has_api_key));
+    setDot('settings-dot-meeting-defaults', Boolean(mdRes?.meetingDefaults?.default_location || mdRes?.meetingDefaults?.default_office_phone || mdRes?.meetingDefaults?.default_online_link));
   } catch (err) {
     showToast(err.message, 'error');
   }
 };
 
 window.switchSettingsSubtab = function(subtab) {
-  const valid = ['smtp', 'whatsapp', 'gcal', 'ai'];
+  const valid = ['smtp', 'whatsapp', 'gcal', 'ai', 'meeting-defaults'];
   const target = valid.includes(subtab) ? subtab : 'smtp';
   const activeColors = {
     smtp: 'bg-blue-600 text-white shadow-sm border border-blue-600',
     whatsapp: 'bg-emerald-600 text-white shadow-sm border border-emerald-600',
     gcal: 'bg-blue-600 text-white shadow-sm border border-blue-600',
-    ai: 'bg-indigo-600 text-white shadow-sm border border-indigo-600'
+    ai: 'bg-indigo-600 text-white shadow-sm border border-indigo-600',
+    'meeting-defaults': 'bg-emerald-600 text-white shadow-sm border border-emerald-600'
   };
   const inactiveCls = 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700';
 
@@ -7974,6 +8061,30 @@ function bindEvents() {
         body: JSON.stringify(payload)
       });
       showToast(res.message);
+      await loadEmailSettings();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Meeting Defaults Form (Office Location, Phone & Online Link)
+  document.getElementById('meeting-defaults-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      default_mode: document.getElementById('md-default-mode')?.value || 'on_location',
+      default_location: document.getElementById('md-default-location')?.value.trim() || '',
+      default_office_phone: document.getElementById('md-default-phone')?.value.trim() || '',
+      default_online_link: document.getElementById('md-default-online')?.value.trim() || '',
+      extra_locations: document.getElementById('md-extra-locations')?.value || '',
+      extra_phones: document.getElementById('md-extra-phones')?.value || ''
+    };
+    try {
+      const res = await apiFetch('/api/meeting-defaults', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      if (res.meetingDefaults) state.meetingDefaults = res.meetingDefaults;
+      showToast(res.message || 'Meeting defaults saved!');
       await loadEmailSettings();
     } catch (err) {
       showToast(err.message, 'error');

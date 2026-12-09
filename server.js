@@ -7901,6 +7901,85 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
 });
 
 // ==========================================
+// MEETING DEFAULTS (OFFICE LOCATION, PHONE & ONLINE LINK)
+// Stored in `settings` (variable = 'ceo_meeting_defaults')
+// ==========================================
+async function getMeetingDefaults() {
+  const defaults = {
+    default_mode: 'on_location', // 'on_location' | 'online' | 'on_call'
+    default_location: '',
+    extra_locations: [], // Additional saved rooms / branch locations
+    default_office_phone: '',
+    extra_phones: [],
+    default_online_link: ''
+  };
+  try {
+    const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_meeting_defaults' LIMIT 1");
+    if (!rows.length || !rows[0].value) return defaults;
+    const parsed = JSON.parse(rows[0].value);
+    return {
+      ...defaults,
+      ...parsed,
+      default_mode: ['on_location', 'online', 'on_call'].includes(parsed.default_mode) ? parsed.default_mode : 'on_location',
+      default_location: String(parsed.default_location || '').trim(),
+      extra_locations: Array.isArray(parsed.extra_locations) ? parsed.extra_locations.map(s => String(s || '').trim()).filter(Boolean) : [],
+      default_office_phone: String(parsed.default_office_phone || '').trim(),
+      extra_phones: Array.isArray(parsed.extra_phones) ? parsed.extra_phones.map(s => String(s || '').trim()).filter(Boolean) : [],
+      default_online_link: String(parsed.default_online_link || '').trim()
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+async function saveMeetingDefaults(input) {
+  const current = await getMeetingDefaults();
+  const parseList = (val, fallback) => {
+    if (Array.isArray(val)) return val.map(s => String(s || '').trim()).filter(Boolean);
+    if (typeof val === 'string') return val.split(/\r?\n|,/).map(s => s.trim()).filter(Boolean);
+    return fallback;
+  };
+  const clean = {
+    default_mode: ['on_location', 'online', 'on_call'].includes(input.default_mode) ? input.default_mode : current.default_mode,
+    default_location: input.default_location !== undefined ? String(input.default_location || '').trim() : current.default_location,
+    extra_locations: input.extra_locations !== undefined ? parseList(input.extra_locations, current.extra_locations) : current.extra_locations,
+    default_office_phone: input.default_office_phone !== undefined ? String(input.default_office_phone || '').trim() : current.default_office_phone,
+    extra_phones: input.extra_phones !== undefined ? parseList(input.extra_phones, current.extra_phones) : current.extra_phones,
+    default_online_link: input.default_online_link !== undefined ? String(input.default_online_link || '').trim() : current.default_online_link
+  };
+  const jsonStr = JSON.stringify(clean);
+  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_meeting_defaults' LIMIT 1");
+  if (rows.length) {
+    await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_meeting_defaults'", [jsonStr]);
+  } else {
+    await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_meeting_defaults', ?, NOW(), NOW())", [jsonStr]);
+  }
+  return clean;
+}
+
+app.get('/api/meeting-defaults', authMiddleware, async (req, res) => {
+  try {
+    const meetingDefaults = await getMeetingDefaults();
+    res.json({ error: false, meetingDefaults });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.put('/api/meeting-defaults', authMiddleware, async (req, res) => {
+  if (!req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Super Admin and Admin can configure Meeting Defaults.' });
+  }
+  try {
+    const saved = await saveMeetingDefaults(req.body || {});
+    addCronLog('SETTINGS', `Saved Meeting Defaults (Mode: ${saved.default_mode} • Location: ${saved.default_location || 'none'} • Phone: ${saved.default_office_phone || 'none'})`);
+    res.json({ error: false, message: 'Meeting defaults saved! They will auto-fill when scheduling meetings.', meetingDefaults: saved });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// ==========================================
 // OPENROUTER AI SETTINGS & MONTHLY MOM COMPILER ENDPOINTS
 // ==========================================
 app.get('/api/ai-settings/openrouter-free-models', authMiddleware, async (req, res) => {
