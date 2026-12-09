@@ -462,6 +462,70 @@ async function getValidGoogleAccessToken(cfgOverride = null) {
   }
 }
 
+function formatMeetingModeTemplate(mode = 'on_location', detail = '') {
+  const m = ['on_location', 'online', 'on_call'].includes(mode) ? mode : 'on_location';
+  const d = String(detail || '').trim();
+  const safeD = d.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  if (m === 'online') {
+    const isUrl = /^https?:\/\//i.test(d);
+    return {
+      mode: 'online',
+      icon: '💻',
+      label: 'Online Video Meeting',
+      shortLabel: 'Online',
+      detail: d,
+      locationStr: d || 'Online Video Meeting',
+      plainTextLine: d ? `💻 Mode: Online Video Meeting • Join Link: ${d}` : `💻 Mode: Online Video Meeting`,
+      emailBoxBg: '#eff6ff',
+      emailBorderColor: '#2563eb',
+      emailModeHtml: `
+        <p style="margin: 0 0 6px 0;"><strong>Meeting Mode:</strong> 💻 Online Video Meeting</p>
+        ${d ? (isUrl
+          ? `<p style="margin: 8px 0 6px 0;"><a href="${safeD}" target="_blank" style="display:inline-block;background:#2563eb;color:#ffffff;padding:8px 16px;border-radius:6px;text-decoration:none;font-weight:700;font-size:13px;">🔗 Join Online Meeting</a></p><p style="margin: 0 0 6px 0;font-size:12px;color:#475569;">Link: <a href="${safeD}" target="_blank" style="color:#2563eb;">${safeD}</a></p>`
+          : `<p style="margin: 0 0 6px 0;"><strong>Meeting Link / ID:</strong> ${safeD}</p>`) : ''}
+      `
+    };
+  }
+
+  if (m === 'on_call') {
+    const telHref = d.replace(/[^\d+]/g, '');
+    return {
+      mode: 'on_call',
+      icon: '📞',
+      label: 'On-Call (Phone / Audio)',
+      shortLabel: 'On-Call',
+      detail: d,
+      locationStr: d ? `On-Call: ${d}` : 'On-Call (Phone / Audio)',
+      plainTextLine: d ? `📞 Mode: On-Call • Contact / Bridge: ${d}` : `📞 Mode: On-Call (Phone / Audio)`,
+      emailBoxBg: '#faf5ff',
+      emailBorderColor: '#7c3aed',
+      emailModeHtml: `
+        <p style="margin: 0 0 6px 0;"><strong>Meeting Mode:</strong> 📞 On-Call (Phone / Audio)</p>
+        ${d ? `<p style="margin: 0 0 6px 0;"><strong>Call Number / Details:</strong> ${telHref.length >= 7 ? `<a href="tel:${telHref}" style="color:#7c3aed;font-weight:700;text-decoration:none;">${safeD}</a>` : safeD}</p>` : ''}
+      `
+    };
+  }
+
+  // Default: on_location
+  const isMapUrl = /^https?:\/\//i.test(d);
+  return {
+    mode: 'on_location',
+    icon: '📍',
+    label: 'On-Location (In-Person)',
+    shortLabel: 'On-Location',
+    detail: d,
+    locationStr: d || 'In-Person (On-Location)',
+    plainTextLine: d ? `📍 Mode: On-Location (In-Person) • Venue: ${d}` : `📍 Mode: On-Location (In-Person)`,
+    emailBoxBg: '#f0fdf4',
+    emailBorderColor: '#10b981',
+    emailModeHtml: `
+      <p style="margin: 0 0 6px 0;"><strong>Meeting Mode:</strong> 📍 On-Location (In-Person)</p>
+      ${d ? `<p style="margin: 0 0 6px 0;"><strong>Venue / Location:</strong> ${isMapUrl ? `<a href="${safeD}" target="_blank" style="color:#059669;font-weight:700;">Open Location Map ↗</a>` : safeD}</p>` : ''}
+    `
+  };
+}
+
 function buildGoogleCalendarRRule(frequency, calCfg = null) {
   const freq = String(frequency || '').toLowerCase();
   if (!freq || freq === 'none') return null;
@@ -483,7 +547,7 @@ function buildGoogleCalendarRRule(frequency, calCfg = null) {
   return null;
 }
 
-async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, endTime, description = '', attendeeEmails = [], existingEventId = null, recurrence = null }) {
+async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, endTime, description = '', location = '', attendeeEmails = [], existingEventId = null, recurrence = null }) {
   try {
     const cfg = await getGoogleCalendarSettings();
     if (!cfg.enabled || !cfg.sync_meetings || !cfg.refresh_token) return null;
@@ -501,6 +565,9 @@ async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, 
       attendees: [...new Set((attendeeEmails || []).filter(e => e && String(e).includes('@')).map(e => String(e).trim()))].map(email => ({ email })),
       reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }, { method: 'email', minutes: 60 }] }
     };
+    if (location && String(location).trim()) {
+      body.location = String(location).trim();
+    }
     if (Array.isArray(recurrence) && recurrence.length > 0) {
       body.recurrence = recurrence;
     }
@@ -4294,6 +4361,8 @@ app.get('/api/meetings', authMiddleware, async (req, res) => {
           if (gst === 'present' || gst === 'late') guestPresentCount++;
         });
 
+        m.meeting_mode = rec.meeting_mode || 'on_location';
+        m.meeting_mode_detail = rec.meeting_mode_detail || '';
         m.attendance_summary = {
           total: m.users.length,
           present: presentCount,
@@ -4353,6 +4422,8 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       client_ids = [],
       guests = [], // Array of { id, name, email, type: 'client'|'external' }
       scope = 'team', // 'team' | 'individual'
+      meeting_mode = 'on_location', // 'on_location' | 'online' | 'on_call'
+      meeting_mode_detail = '',
       is_recurring = false,
       recurring_frequency = 'weekly', // 'daily' | 'weekly' | 'biweekly' | 'monthly'
       generate_future_weeks = 4, // Auto-populate next N occurrences on the weekly calendar
@@ -4469,9 +4540,13 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       ruleId = 'mrule_' + Date.now();
     }
 
+    const modeTpl = formatMeetingModeTemplate(meeting_mode, meeting_mode_detail);
+
     govStore.records[meetingId] = {
       meeting_id: meetingId,
       scope: scope === 'individual' ? 'individual' : 'team',
+      meeting_mode: modeTpl.mode,
+      meeting_mode_detail: modeTpl.detail,
       is_recurring: Boolean(is_recurring),
       recurring_frequency: is_recurring ? (recurring_frequency || 'weekly') : null,
       recurring_rule_id: ruleId,
@@ -4530,6 +4605,8 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       govStore.records[nextMid] = {
         meeting_id: nextMid,
         scope: scope === 'individual' ? 'individual' : 'team',
+        meeting_mode: modeTpl.mode,
+        meeting_mode_detail: modeTpl.detail,
         is_recurring: true,
         recurring_frequency: recurring_frequency || 'weekly',
         recurring_rule_id: ruleId,
@@ -4556,6 +4633,8 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         workspace_id: wsId,
         creator_id: req.user.id,
         scope: scope === 'individual' ? 'individual' : 'team',
+        meeting_mode: modeTpl.mode,
+        meeting_mode_detail: modeTpl.detail,
         frequency: recurring_frequency || 'weekly',
         start_time,
         end_time,
@@ -4580,13 +4659,15 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       ...attEmailRows.map(r => r.email),
       ...normalizedGuests.map(g => g.email).filter(Boolean)
     ];
+    const fullMeetingDesc = [modeTpl.plainTextLine, agenda_notes || `Scheduled by ${actorName} via Task Manager`].filter(Boolean).join('\n');
     const icsInvite = buildIcsEventString({
       uid: `meeting-${meetingId}`,
       title: title.trim(),
       date: meeting_date,
       startTime: start_time,
       endTime: end_time,
-      description: agenda_notes || `Scheduled by ${actorName} via Task Manager`,
+      description: fullMeetingDesc,
+      location: modeTpl.locationStr,
       organizerEmail: req.user.email || 'noreply@docman.ae',
       attendees: allAttendeeEmails
     });
@@ -4601,7 +4682,8 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       date: meeting_date,
       startTime: start_time,
       endTime: end_time,
-      description: agenda_notes || `Scheduled by ${actorName} via Task Manager`,
+      description: fullMeetingDesc,
+      location: modeTpl.locationStr,
       attendeeEmails: allAttendeeEmails,
       recurrence: gcalRecurrence
     }).then(async (gRes) => {
@@ -4613,8 +4695,8 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
           latestGov.records[meetingId].google_html_link = gRes.htmlLink;
           changed = true;
         }
-        if (recurringRuleId) {
-          const rObj = (latestGov.recurringRules || []).find(r => r.id === recurringRuleId);
+        if (ruleId) {
+          const rObj = (latestGov.recurringRules || []).find(r => r.id === ruleId);
           if (rObj) {
             rObj.google_event_id = gRes.eventId;
             rObj.google_html_link = gRes.htmlLink;
@@ -4625,7 +4707,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       }
     }).catch(() => {});
 
-    // Send In-App & Email Invitations (with .ics calendar attachment) to Team Members & External Guests
+    // Send In-App, WhatsApp & Mode-Tailored Email Invitations (with .ics calendar attachment) to Team Members & External Guests
     const recBadge = is_recurring ? ` (Auto-Recurring ${String(recurring_frequency).toUpperCase()})` : '';
     if (finalUserIds.length > 0) {
       notifyUsersAndSendEmail({
@@ -4634,13 +4716,14 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         type: 'meeting',
         type_id: meetingId,
         action: 'assigned',
-        title: `${scopeLabel} Scheduled: ${title.trim()}${recBadge}`,
-        message: `${actorName} scheduled ${scopeLabel.toLowerCase()} "${title.trim()}" on ${meeting_date} (${formatTime12h(start_time)} - ${formatTime12h(end_time)}). Please attend on time.`,
-        emailSubject: `📅 [${scopeLabel}] ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})${recBadge}`,
+        title: `${modeTpl.icon} ${scopeLabel} (${modeTpl.shortLabel}): ${title.trim()}${recBadge}`,
+        message: `${actorName} scheduled ${scopeLabel.toLowerCase()} "${title.trim()}" on ${meeting_date} (${formatTime12h(start_time)} - ${formatTime12h(end_time)}). ${modeTpl.plainTextLine}. Please attend on time.`,
+        emailSubject: `${modeTpl.icon} [${modeTpl.shortLabel} • ${scopeLabel}] ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})${recBadge}`,
         emailHtml: `
-          <p><strong>${actorName}</strong> has scheduled a <strong>${scopeLabel}</strong>${is_recurring ? ` set to auto-recur <strong>${recurring_frequency}</strong>` : ''} and requested your attendance:</p>
-          <div style="background: #f0fdf4; padding: 16px; border-left: 4px solid #10b981; margin: 14px 0;">
+          <p><strong>${actorName}</strong> has scheduled a <strong>${modeTpl.label}</strong> (${scopeLabel})${is_recurring ? ` set to auto-recur <strong>${recurring_frequency}</strong>` : ''} and requested your attendance:</p>
+          <div style="background: ${modeTpl.emailBoxBg}; padding: 16px; border-left: 4px solid ${modeTpl.emailBorderColor}; margin: 14px 0; border-radius: 6px;">
             <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${title.trim()}</p>
+            ${modeTpl.emailModeHtml}
             <p style="margin: 0 0 6px 0;"><strong>Meeting Scope:</strong> ${scopeLabel} ${is_recurring ? `• 🔁 Auto-Recurring (${recurring_frequency})` : ''}</p>
             <p style="margin: 0 0 6px 0;"><strong>Date:</strong> ${meeting_date}</p>
             <p style="margin: 0;"><strong>Time Slot:</strong> ${formatTime12h(start_time)} – ${formatTime12h(end_time)}</p>
@@ -4657,11 +4740,12 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
 
     if (Boolean(send_email_notification) && normalizedGuests.length > 0) {
       sendEmailToGuests(normalizedGuests, {
-        subject: `📅 [Meeting Invitation] ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})`,
+        subject: `${modeTpl.icon} [${modeTpl.shortLabel} Invitation] ${title.trim()} — ${meeting_date} (${formatTime12h(start_time)})`,
         html: `
-          <p><strong>${actorName}</strong> has invited you as a guest to the following meeting:</p>
-          <div style="background: #f0fdf4; padding: 16px; border-left: 4px solid #10b981; margin: 14px 0;">
+          <p><strong>${actorName}</strong> has invited you as a guest to the following <strong>${modeTpl.label}</strong>:</p>
+          <div style="background: ${modeTpl.emailBoxBg}; padding: 16px; border-left: 4px solid ${modeTpl.emailBorderColor}; margin: 14px 0; border-radius: 6px;">
             <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${title.trim()}</p>
+            ${modeTpl.emailModeHtml}
             <p style="margin: 0 0 6px 0;"><strong>Date:</strong> ${meeting_date}</p>
             <p style="margin: 0;"><strong>Time Slot:</strong> ${formatTime12h(start_time)} – ${formatTime12h(end_time)}</p>
             ${agenda_notes ? `<p style="margin: 8px 0 0 0;"><strong>Agenda Notes:</strong> ${agenda_notes}</p>` : ''}
@@ -4856,6 +4940,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       start_time,
       end_time,
       scope,
+      meeting_mode,
+      meeting_mode_detail,
       agenda_notes,
       user_ids,
       client_ids,
@@ -4957,10 +5043,17 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       nextGuestAtt[g.id] = existingGuestAtt[g.id] || { status: 'pending', note: '', updated_at: null };
     });
 
+    const editModeTpl = formatMeetingModeTemplate(
+      meeting_mode !== undefined ? meeting_mode : (rec.meeting_mode || 'on_location'),
+      meeting_mode_detail !== undefined ? meeting_mode_detail : (rec.meeting_mode_detail || '')
+    );
+
     govStore.records[meetingId] = {
       ...rec,
       meeting_id: meetingId,
       scope: scope || rec.scope || (finalUserIds.length <= 2 ? 'individual' : 'team'),
+      meeting_mode: editModeTpl.mode,
+      meeting_mode_detail: editModeTpl.detail,
       agenda_notes: agenda_notes !== undefined ? String(agenda_notes) : (rec.agenda_notes || ''),
       attendance: nextAtt,
       guests: finalGuests,
@@ -4984,6 +5077,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       matchedRule.title = finalTitle;
       matchedRule.workspace_id = finalWsId;
       matchedRule.scope = govStore.records[meetingId].scope;
+      matchedRule.meeting_mode = editModeTpl.mode;
+      matchedRule.meeting_mode_detail = editModeTpl.detail;
       matchedRule.start_time = finalStart.substring(0, 5);
       matchedRule.end_time = finalEnd.substring(0, 5);
       matchedRule.user_ids = finalUserIds;
@@ -5080,7 +5175,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       date: finalDate,
       startTime: finalStart,
       endTime: finalEnd,
-      description: govStore.records[meetingId]?.agenda_notes || '',
+      description: [editModeTpl.plainTextLine, govStore.records[meetingId]?.agenda_notes || ''].filter(Boolean).join('\n'),
+      location: editModeTpl.locationStr,
       attendeeEmails: editAttEmails,
       existingEventId: targetGcalEventId,
       recurrence: editRecurrence
@@ -5121,13 +5217,14 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
         type: 'meeting',
         type_id: meetingId,
         action: 'assigned',
-        title: `Meeting Updated: ${finalTitle}`,
-        message: `${actorName} ${notify_mode === 'new_only' ? 'added you to' : 'updated'} meeting "${finalTitle}" on ${finalDate} (${formatTime12h(finalStart)} – ${formatTime12h(finalEnd)}).`,
-        emailSubject: `📅 [Meeting ${notify_mode === 'new_only' ? 'Invitation' : 'Updated'}] ${finalTitle} — ${finalDate} (${formatTime12h(finalStart)})`,
+        title: `${editModeTpl.icon} Meeting Updated (${editModeTpl.shortLabel}): ${finalTitle}`,
+        message: `${actorName} ${notify_mode === 'new_only' ? 'added you to' : 'updated'} meeting "${finalTitle}" on ${finalDate} (${formatTime12h(finalStart)} – ${formatTime12h(finalEnd)}). ${editModeTpl.plainTextLine}.`,
+        emailSubject: `${editModeTpl.icon} [${editModeTpl.shortLabel} • Meeting ${notify_mode === 'new_only' ? 'Invitation' : 'Updated'}] ${finalTitle} — ${finalDate} (${formatTime12h(finalStart)})`,
         emailHtml: `
-          <p><strong>${actorName}</strong> ${notify_mode === 'new_only' ? 'added you to a scheduled meeting' : 'updated the details for a scheduled meeting'}:</p>
-          <div style="background: #f0fdf4; padding: 16px; border-left: 4px solid #059669; margin: 14px 0;">
+          <p><strong>${actorName}</strong> ${notify_mode === 'new_only' ? 'added you to a scheduled' : 'updated the details for a scheduled'} <strong>${editModeTpl.label}</strong>:</p>
+          <div style="background: ${editModeTpl.emailBoxBg}; padding: 16px; border-left: 4px solid ${editModeTpl.emailBorderColor}; margin: 14px 0; border-radius: 6px;">
             <p style="margin: 0 0 6px 0;"><strong>Meeting:</strong> ${finalTitle}</p>
+            ${editModeTpl.emailModeHtml}
             <p style="margin: 0 0 6px 0;"><strong>Date &amp; Time:</strong> ${finalDate} (${formatTime12h(finalStart)} – ${formatTime12h(finalEnd)})</p>
             ${agenda_notes ? `<p style="margin: 6px 0 0 0;"><strong>Agenda:</strong> ${agenda_notes}</p>` : ''}
           </div>

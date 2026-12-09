@@ -2044,6 +2044,7 @@ function renderWeeklyMeetingsCalendar() {
           <button onclick="openMeetingMomModal(${m.id})" class="block text-left text-xs font-bold leading-snug ${isUpcoming && !isPostponed ? 'text-slate-600 dark:text-slate-300' : 'text-slate-900 dark:text-white'} hover:text-emerald-600">
             ${m.title}
           </button>
+          ${formatMeetingModeBadge(m.meeting_mode, m.meeting_mode_detail)}
           ${m.is_recurring ? `<div class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">🔁 ${m.recurring_frequency}</div>` : ''}
           ${attLine}
           ${reminderNote}
@@ -2547,6 +2548,7 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
 
     setMeetingRecurrence(m.is_recurring && m.recurring_frequency ? m.recurring_frequency : 'none');
     setMeetingScope(m.scope || 'team');
+    setMeetingMode(m.meeting_mode || 'on_location', m.meeting_mode_detail || '');
     const existingUserIds = (m.users || []).map(u => Number(u.id));
     renderAvatarChipCheckboxes('mt-users-checkboxes', 'mt_user_ids', existingUserIds);
 
@@ -2575,12 +2577,78 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
 
     setMeetingRecurrence('none');
     setMeetingScope(preselectedScope);
+    setMeetingMode('on_location', '');
     draftMeetingGuests = [];
     renderDraftGuestPills();
     renderMeetingClientCheckboxes();
     updateMeetingNextSlotPreview();
   }
 };
+
+window.setMeetingMode = function(mode, presetDetail = null) {
+  const valid = ['on_location', 'online', 'on_call'];
+  const target = valid.includes(mode) ? mode : 'on_location';
+  const hiddenEl = document.getElementById('mt-mode');
+  if (hiddenEl) hiddenEl.value = target;
+
+  const activeStyles = {
+    on_location: 'mt-mode-pill px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-600 text-white transition',
+    online: 'mt-mode-pill px-2.5 py-1 rounded-md text-[11px] font-bold bg-blue-600 text-white transition',
+    on_call: 'mt-mode-pill px-2.5 py-1 rounded-md text-[11px] font-bold bg-purple-600 text-white transition'
+  };
+  const inactiveCls = 'mt-mode-pill px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition';
+
+  valid.forEach(k => {
+    const btn = document.getElementById(`pill-mt-mode-${k}`);
+    if (btn) btn.className = k === target ? activeStyles[k] : inactiveCls;
+  });
+
+  const labelEl = document.getElementById('mt-mode-detail-label');
+  const inputEl = document.getElementById('mt-mode-detail');
+  const hintEl = document.getElementById('mt-mode-detail-hint');
+
+  const meta = {
+    on_location: {
+      label: '📍 Venue / Office Room / Address (Optional)',
+      placeholder: 'e.g. Docman Office — Conference Room A, Dubai',
+      hint: 'Sends an In-Person Meeting email, WhatsApp & Google Calendar location invite.'
+    },
+    online: {
+      label: '💻 Online Meeting Link (Google Meet / Zoom / MS Teams)',
+      placeholder: 'e.g. https://meet.google.com/abc-defg-hij',
+      hint: 'Sends an Online Video Meeting template with a prominent clickable "🔗 Join Online Meeting" button.'
+    },
+    on_call: {
+      label: '📞 Phone Number / Call Bridge / Contact',
+      placeholder: 'e.g. +971 50 123 4567 or WhatsApp Audio Call',
+      hint: 'Sends an On-Call template with a clickable tap-to-call number in Email & WhatsApp.'
+    }
+  }[target];
+
+  if (labelEl) labelEl.textContent = meta.label;
+  if (inputEl) {
+    inputEl.placeholder = meta.placeholder;
+    if (presetDetail !== null) inputEl.value = presetDetail;
+  }
+  if (hintEl) hintEl.textContent = meta.hint;
+};
+
+function formatMeetingModeBadge(mode, detail = '') {
+  const m = mode || 'on_location';
+  const d = String(detail || '').trim();
+  if (m === 'online') {
+    const isUrl = /^https?:\/\//i.test(d);
+    return isUrl
+      ? `<a href="${escapeHtml(d)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[10px] font-bold hover:underline">💻 Online • Join ↗</a>`
+      : `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[10px] font-bold">💻 Online${d ? ` • ${escapeHtml(d.slice(0, 24))}` : ''}</span>`;
+  }
+  if (m === 'on_call') {
+    return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-[10px] font-bold">📞 On-Call${d ? ` • ${escapeHtml(d.slice(0, 24))}` : ''}</span>`;
+  }
+  return d
+    ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-semibold">📍 ${escapeHtml(d.slice(0, 28))}</span>`
+    : '';
+}
 
 window.setMeetingScope = function(scope) {
   document.getElementById('mt-scope').value = scope;
@@ -7410,6 +7478,8 @@ function bindEvents() {
       start_time: document.getElementById('mt-start-time').value,
       end_time: document.getElementById('mt-end-time').value,
       scope: document.getElementById('mt-scope').value || 'team',
+      meeting_mode: document.getElementById('mt-mode')?.value || 'on_location',
+      meeting_mode_detail: (document.getElementById('mt-mode-detail')?.value || '').trim(),
       is_recurring: recFreq !== 'none',
       recurring_frequency: recFreq !== 'none' ? recFreq : null,
       agenda_notes: document.getElementById('mt-agenda-notes').value || '',
