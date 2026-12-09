@@ -2262,6 +2262,7 @@ window.checkTaskHolidayConflict = function() {
 };
 
 window.updateMeetingNextSlotPreview = function() {
+  if (typeof syncMeetingDateTimeMinAndPresets === 'function') syncMeetingDateTimeMinAndPresets();
   const box = document.getElementById('mt-next-slot-preview-box');
   const txt = document.getElementById('mt-next-slot-preview-text');
   const warnEl = document.getElementById('meeting-holiday-warning');
@@ -2539,12 +2540,17 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
     const silentRadio = document.querySelector('input[name="mt_edit_notify_mode"][value="none"]');
     if (silentRadio) silentRadio.checked = true;
 
+    const dateEl = document.getElementById('mt-date');
+    const stEl = document.getElementById('mt-start-time');
+    if (dateEl) dateEl.removeAttribute('min');
+    if (stEl) stEl.removeAttribute('min');
     document.getElementById('mt-title').value = m.title || '';
     document.getElementById('mt-agenda-notes').value = m.agenda_notes || '';
-    document.getElementById('mt-date').value = String(m.start_date_time || '').substring(0, 10) || localDateStr(new Date());
+    document.getElementById('mt-date').value = String(m.start_date_time || '').substring(0, 10) || getUaeNow().dateStr;
     document.getElementById('mt-start-time').value = String(m.start_date_time || '').substring(11, 16) || '10:00';
     document.getElementById('mt-end-time').value = String(m.end_date_time || '').substring(11, 16) || '11:00';
     if (m.workspace_id) document.getElementById('mt-workspace').value = m.workspace_id;
+    syncMeetingDateTimeMinAndPresets(true);
 
     setMeetingRecurrence(m.is_recurring && m.recurring_frequency ? m.recurring_frequency : 'none');
     setMeetingScope(m.scope || 'team');
@@ -2564,12 +2570,14 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
     if (createNotifyWrap) createNotifyWrap.classList.remove('hidden');
     if (seriesWrap) seriesWrap.classList.add('hidden');
 
+    const smartSlot = getNextAvailableUaeSlot();
     document.getElementById('mt-title').value = '';
     document.getElementById('mt-agenda-notes').value = '';
-    document.getElementById('mt-date').value = localDateStr(new Date());
-    document.getElementById('mt-start-time').value = '10:00';
-    document.getElementById('mt-end-time').value = '11:00';
+    document.getElementById('mt-date').value = smartSlot.date;
+    document.getElementById('mt-start-time').value = smartSlot.startTime;
+    document.getElementById('mt-end-time').value = smartSlot.endTime;
     document.getElementById('mt-send-email').checked = true;
+    syncMeetingDateTimeMinAndPresets(false);
 
     if (state.selectedWorkspace !== 'all') {
       document.getElementById('mt-workspace').value = state.selectedWorkspace;
@@ -2583,6 +2591,81 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
     renderMeetingClientCheckboxes();
     updateMeetingNextSlotPreview();
   }
+};
+
+function getUaeNow() {
+  // Always compute exact GMT+4 (Asia/Dubai) date & time regardless of client browser timezone
+  const nowUtcMs = Date.now();
+  const uae = new Date(nowUtcMs + 4 * 60 * 60 * 1000);
+  const y = uae.getUTCFullYear();
+  const m = String(uae.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(uae.getUTCDate()).padStart(2, '0');
+  const hh = uae.getUTCHours();
+  const mm = uae.getUTCMinutes();
+  const tomorrow = new Date(uae.getTime() + 86400000);
+  const tmStr = `${tomorrow.getUTCFullYear()}-${String(tomorrow.getUTCMonth() + 1).padStart(2, '0')}-${String(tomorrow.getUTCDate()).padStart(2, '0')}`;
+  return {
+    dateStr: `${y}-${m}-${d}`,
+    tomorrowStr: tmStr,
+    hours: hh,
+    minutes: mm,
+    totalMins: hh * 60 + mm,
+    hhmm: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
+  };
+}
+
+function getNextAvailableUaeSlot() {
+  const uae = getUaeNow();
+  // Round up to the next 30-minute boundary (e.g. 17:06 -> 17:30)
+  const nextStartMins = Math.ceil((uae.totalMins + 1) / 30) * 30;
+  // If past 18:30 (6:30 PM UAE), auto-advance to tomorrow 10:00 AM - 11:00 AM
+  if (nextStartMins > 18 * 60 + 30) {
+    return { date: uae.tomorrowStr, startTime: '10:00', endTime: '11:00' };
+  }
+  const endMins = Math.min(nextStartMins + 60, 23 * 60 + 30);
+  const fmt = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+  return { date: uae.dateStr, startTime: fmt(nextStartMins), endTime: fmt(endMins) };
+}
+
+window.syncMeetingDateTimeMinAndPresets = function(isEditMode = null) {
+  const editIdVal = document.getElementById('mt-edit-id')?.value;
+  const editing = isEditMode !== null ? Boolean(isEditMode) : Boolean(editIdVal);
+  const uae = getUaeNow();
+  const dateEl = document.getElementById('mt-date');
+  const stEl = document.getElementById('mt-start-time');
+  const enEl = document.getElementById('mt-end-time');
+  if (!dateEl || !stEl) return;
+
+  if (!editing) {
+    dateEl.min = uae.dateStr;
+    if (dateEl.value && dateEl.value < uae.dateStr) {
+      dateEl.value = uae.dateStr;
+    }
+  } else {
+    dateEl.removeAttribute('min');
+  }
+
+  const isToday = dateEl.value === uae.dateStr;
+  if (!editing && isToday) {
+    stEl.min = uae.hhmm;
+    // If currently selected start time is already in the past for today, auto-bump to next available GMT+4 slot
+    if (stEl.value && stEl.value < uae.hhmm) {
+      const smart = getNextAvailableUaeSlot();
+      dateEl.value = smart.date;
+      stEl.value = smart.startTime;
+      if (enEl) enEl.value = smart.endTime;
+    }
+  } else {
+    stEl.removeAttribute('min');
+  }
+
+  // Hide any quick time preset chips that have already passed today (GMT+4)
+  const finalIsToday = dateEl.value === uae.dateStr;
+  document.querySelectorAll('.mt-time-preset-btn').forEach(btn => {
+    const pStart = btn.getAttribute('data-preset-start') || '';
+    const passed = !editing && finalIsToday && pStart && pStart <= uae.hhmm;
+    btn.classList.toggle('hidden', passed);
+  });
 };
 
 window.setMeetingMode = function(mode, presetDetail = null) {
@@ -7455,6 +7538,25 @@ function bindEvents() {
     const newStartTimeVal = document.getElementById('mt-start-time').value;
     const newEndTimeVal = document.getElementById('mt-end-time').value;
     const newTitleVal = document.getElementById('mt-title').value;
+    const newDateVal = document.getElementById('mt-date').value;
+
+    // Validate GMT+4 (UAE) date/time for newly scheduled meetings
+    if (!editId) {
+      const uae = getUaeNow();
+      if (newDateVal < uae.dateStr) {
+        showToast(`Cannot schedule a meeting on a past date (Today GMT+4 is ${uae.dateStr}).`, 'error');
+        return;
+      }
+      if (newDateVal === uae.dateStr && newStartTimeVal < uae.hhmm) {
+        showToast(`Start time ${formatTime12h(newStartTimeVal)} has already passed (Current UAE time: ${formatTime12h(uae.hhmm)}).`, 'error');
+        syncMeetingDateTimeMinAndPresets(false);
+        return;
+      }
+    }
+    if (newEndTimeVal <= newStartTimeVal) {
+      showToast('End time must be after start time.', 'error');
+      return;
+    }
 
     // Explicitly ask the user when changing the time of a recurring meeting
     if (editId && state.editingMeetingOrig?.isSeries && Number(state.editingMeetingOrig.id) === Number(editId)) {

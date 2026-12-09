@@ -4437,6 +4437,23 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: true, message: 'Meeting title, date, start time, and end time are required' });
     }
 
+    // Prevent scheduling new meetings in the past (GMT+4 / Asia/Dubai)
+    const nowUaeDate = getLocalDateStr();
+    const nowUaeHHMM = getLocalDateTimeStr().substring(11, 16);
+    const reqStartHHMM = String(start_time).substring(0, 5);
+    const reqEndHHMM = String(end_time).substring(0, 5);
+    if (meeting_date < nowUaeDate || (meeting_date === nowUaeDate && reqStartHHMM < nowUaeHHMM)) {
+      await conn.rollback();
+      return res.status(400).json({
+        error: true,
+        message: `Cannot schedule a meeting in the past (Current UAE GMT+4 time is ${nowUaeDate} ${formatTime12h(nowUaeHHMM)}).`
+      });
+    }
+    if (reqEndHHMM <= reqStartHHMM) {
+      await conn.rollback();
+      return res.status(400).json({ error: true, message: 'End time must be after start time.' });
+    }
+
     const rawUserIds = Array.isArray(user_ids) ? user_ids.map(Number).filter(Boolean) : [];
     const finalUserIds = [...new Set(rawUserIds.length > 0 ? rawUserIds : [req.user.id])];
 
