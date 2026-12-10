@@ -1295,138 +1295,163 @@ async function notifyUsersAndSendEmail({
     console.warn('In-app notification insert warning:', e.message);
   }
 
-  // 2. Dispatch Automatic Emails & WhatsApp (OpenWA) using user profile email & phone
-  let whatsappCount = 0;
+  // 2. Dispatch Automatic Emails & WhatsApp (OpenWA) asynchronously in the background
+  // so API requests & UI popups (Attendance/MoM, Meetings, Tasks, Comments, etc.) return immediately after DB save!
   if (send_email) {
-    let recipients = [];
-    try {
-      const [rows] = await pool.query(
-        'SELECT id, first_name, last_name, email, phone FROM users WHERE id IN (?) AND status = 1',
-        [uniqueIds]
-      );
-      recipients = rows;
-    } catch (recErr) {
-      console.warn('Recipient lookup error:', recErr.message);
-    }
-
-    if (recipients.length > 0) {
-      // 2A. SMTP Email Dispatch
+    setImmediate(async () => {
+      let recipients = [];
       try {
-        const mailSetup = await getEmailTransporter();
-        if (mailSetup) {
-          const branding = await getEmailBranding();
-          const badgeMap = {
-            meeting: action === 'postponed' ? 'MEETING RESCHEDULED' : (action === 'reminder' ? 'MEETING REMINDER' : 'MEETING INVITATION'),
-            task: action === 'reminder' ? 'TASK REMINDER' : (action === 'mention' ? 'MENTION' : 'TASK UPDATE'),
-            project: 'PROJECT UPDATE'
-          };
-          const emailBadge = badgeMap[type] || 'NOTIFICATION';
-          for (const rec of recipients) {
-            if (!rec.email) continue;
-            const fullName = `${rec.first_name || ''} ${rec.last_name || ''}`.trim();
-            const mailPayload = {
-              from: `"${branding.brand_name || mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
-              to: rec.email,
-              subject: emailSubject || title,
-              html: renderBrandedEmailHtml({
-                branding,
-                recipientName: fullName,
-                greeting: 'Dear',
-                badgeLabel: emailBadge,
-                bodyHtml: emailHtml || `<p style="margin:0;">${message}</p>`
-              })
+        const [rows] = await pool.query(
+          'SELECT id, first_name, last_name, email, phone FROM users WHERE id IN (?) AND status = 1',
+          [uniqueIds]
+        );
+        recipients = rows;
+      } catch (recErr) {
+        console.warn('Recipient lookup error:', recErr.message);
+        return;
+      }
+      if (recipients.length === 0) return;
+
+      // Run Email (SMTP) & WhatsApp (OpenWA) dispatches in parallel in the background
+      await Promise.allSettled([
+        // 2A. SMTP Email Dispatch
+        (async () => {
+          try {
+            const mailSetup = await getEmailTransporter();
+            if (!mailSetup) {
+              addCronLog('EMAIL_SKIP', 'SMTP settings not configured in settings table');
+              return;
+            }
+            const branding = await getEmailBranding();
+            const badgeMap = {
+              meeting: action === 'postponed' ? 'MEETING RESCHEDULED' : (action === 'reminder' ? 'MEETING REMINDER' : 'MEETING INVITATION'),
+              task: action === 'reminder' ? 'TASK REMINDER' : (action === 'mention' ? 'MENTION' : 'TASK UPDATE'),
+              project: 'PROJECT UPDATE'
             };
-            if (icsAttachment) {
-              mailPayload.attachments = [{
-                filename: 'invite.ics',
-                content: icsAttachment,
-                contentType: 'text/calendar; charset=utf-8; method=REQUEST'
-              }];
+            const emailBadge = badgeMap[type] || 'NOTIFICATION';
+            const sentEmails = [];
+            for (const rec of recipients) {
+              if (!rec.email) continue;
+              const fullName = `${rec.first_name || ''} ${rec.last_name || ''}`.trim();
+              const mailPayload = {
+                from: `"${branding.brand_name || mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
+                to: rec.email,
+                subject: emailSubject || title,
+                html: renderBrandedEmailHtml({
+                  branding,
+                  recipientName: fullName,
+                  greeting: 'Dear',
+                  badgeLabel: emailBadge,
+                  bodyHtml: emailHtml || `<p style="margin:0;">${message}</p>`
+                })
+              };
+              if (icsAttachment) {
+                mailPayload.attachments = [{
+                  filename: 'invite.ics',
+                  content: icsAttachment,
+                  contentType: 'text/calendar; charset=utf-8; method=REQUEST'
+                }];
+              }
+              try {
+                await mailSetup.transporter.sendMail(mailPayload);
+                cronState.emailsDispatched++;
+                sentEmails.push(rec.email);
+              } catch (singleErr) {
+                console.warn(`Email dispatch error for ${rec.email}:`, singleErr.message);
+                addCronLog('EMAIL_ERR', `${rec.email}: ${singleErr.message}`);
+              }
             }
-            await mailSetup.transporter.sendMail(mailPayload);
-            emailedCount++;
-            cronState.emailsDispatched++;
+            if (sentEmails.length > 0) {
+              addCronLog('EMAIL', `Sent "${emailSubject || title}" to ${sentEmails.join(', ')}`);
+            }
+          } catch (mailErr) {
+            console.warn('Email dispatch error:', mailErr.message);
+            addCronLog('EMAIL_ERR', mailErr.message);
           }
-          addCronLog('EMAIL', `Sent "${emailSubject || title}" to ${recipients.map(r => r.email).join(', ')}`);
-        } else {
-          addCronLog('EMAIL_SKIP', 'SMTP settings not configured in settings table');
-        }
-      } catch (mailErr) {
-        console.warn('Email dispatch error:', mailErr.message);
-        addCronLog('EMAIL_ERR', mailErr.message);
-      }
+        })(),
 
-      // 2B. OpenWA WhatsApp Dispatch (respects per-event toggles to avoid WhatsApp load)
-      try {
-        const waCfg = await getOpenWaSettings();
-        const waEventKey = resolveOpenWaEventKey(type, action);
-        const isEventEnabled = waCfg.events ? Boolean(waCfg.events[waEventKey]) : true;
-        if (waCfg.enabled && isEventEnabled && waCfg.base_url && waCfg.session_id && waCfg.api_key) {
-          const waBodyText = stripHtmlForWhatsApp(emailHtml) || String(message || '').trim();
-          const sentPhones = [];
-          for (const rec of recipients) {
-            if (!rec.phone || !String(rec.phone).trim()) continue;
-            const fullText = `*${emailSubject || title}*\n\nHi ${rec.first_name},\n${waBodyText}\n\n— Task Manager`;
-            const idemKey = `tm_${type || 'n'}_${type_id || 0}_${action || 'a'}_${rec.id}_${Date.now()}`;
-            const waRes = await sendOpenWaText({
-              phone: rec.phone,
-              text: fullText,
-              idempotencyKey: idemKey,
-              cfgOverride: waCfg
-            });
-            if (waRes.ok) {
-              whatsappCount++;
-              cronState.whatsappDispatched++;
-              sentPhones.push(waRes.chatId);
-            } else {
-              addCronLog('WHATSAPP_ERR', `Failed to notify ${rec.first_name} (${rec.phone}): ${waRes.error}`);
+        // 2B. OpenWA WhatsApp Dispatch (respects per-event toggles to avoid WhatsApp load)
+        (async () => {
+          try {
+            const waCfg = await getOpenWaSettings();
+            const waEventKey = resolveOpenWaEventKey(type, action);
+            const isEventEnabled = waCfg.events ? Boolean(waCfg.events[waEventKey]) : true;
+            if (!waCfg.enabled || !isEventEnabled || !waCfg.base_url || !waCfg.session_id || !waCfg.api_key) return;
+
+            const waBodyText = stripHtmlForWhatsApp(emailHtml) || String(message || '').trim();
+            const sentPhones = [];
+            for (const rec of recipients) {
+              if (!rec.phone || !String(rec.phone).trim()) continue;
+              const fullText = `*${emailSubject || title}*\n\nHi ${rec.first_name},\n${waBodyText}\n\n— Task Manager`;
+              const idemKey = `tm_${type || 'n'}_${type_id || 0}_${action || 'a'}_${rec.id}_${Date.now()}`;
+              const waRes = await sendOpenWaText({
+                phone: rec.phone,
+                text: fullText,
+                idempotencyKey: idemKey,
+                cfgOverride: waCfg
+              });
+              if (waRes.ok) {
+                cronState.whatsappDispatched++;
+                sentPhones.push(waRes.chatId);
+              } else {
+                addCronLog('WHATSAPP_ERR', `Failed to notify ${rec.first_name} (${rec.phone}): ${waRes.error}`);
+              }
             }
+            if (sentPhones.length > 0) {
+              addCronLog('WHATSAPP', `Sent "${title}" to ${sentPhones.join(', ')}`);
+            }
+          } catch (waErr) {
+            console.warn('WhatsApp dispatch error:', waErr.message);
+            addCronLog('WHATSAPP_ERR', waErr.message);
           }
-          if (sentPhones.length > 0) {
-            addCronLog('WHATSAPP', `Sent "${title}" to ${sentPhones.join(', ')}`);
-          }
-        }
-      } catch (waErr) {
-        console.warn('WhatsApp dispatch error:', waErr.message);
-        addCronLog('WHATSAPP_ERR', waErr.message);
-      }
-    }
+        })()
+      ]);
+    });
   }
 
-  return { notified: notifiedCount, emailed: emailedCount, whatsapp: whatsappCount };
+  return { notified: notifiedCount, emailed: send_email ? uniqueIds.length : 0, whatsapp: send_email ? uniqueIds.length : 0, queued: Boolean(send_email) };
 }
 
-// Send Automatic Emails to Guests / External Clients
+// Send Automatic Emails to Guests / External Clients (Non-blocking background dispatch)
 async function sendEmailToGuests(guestsList = [], { subject, html }) {
   const validGuests = (guestsList || []).filter(g => g && g.email && String(g.email).includes('@'));
   if (validGuests.length === 0) return 0;
 
-  let count = 0;
-  try {
-    const mailSetup = await getEmailTransporter();
-    if (!mailSetup) return 0;
-    const branding = await getEmailBranding();
-    for (const g of validGuests) {
-      await mailSetup.transporter.sendMail({
-        from: `"${branding.brand_name || mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
-        to: g.email.trim(),
-        subject,
-        html: renderBrandedEmailHtml({
-          branding,
-          recipientName: g.name || g.email,
-          greeting: 'Dear',
-          badgeLabel: 'GUEST INVITATION',
-          bodyHtml: html
-        })
-      });
-      count++;
-      cronState.emailsDispatched++;
+  setImmediate(async () => {
+    try {
+      const mailSetup = await getEmailTransporter();
+      if (!mailSetup) return;
+      const branding = await getEmailBranding();
+      const sent = [];
+      for (const g of validGuests) {
+        try {
+          await mailSetup.transporter.sendMail({
+            from: `"${branding.brand_name || mailSetup.companyTitle}" <${mailSetup.fromAddress}>`,
+            to: g.email.trim(),
+            subject,
+            html: renderBrandedEmailHtml({
+              branding,
+              recipientName: g.name || g.email,
+              greeting: 'Dear',
+              badgeLabel: 'GUEST INVITATION',
+              bodyHtml: html
+            })
+          });
+          cronState.emailsDispatched++;
+          sent.push(g.email.trim());
+        } catch (gErr) {
+          console.warn(`Guest email error (${g.email}):`, gErr.message);
+        }
+      }
+      if (sent.length > 0) {
+        addCronLog('GUEST_EMAIL', `Sent "${subject}" to guests: ${sent.join(', ')}`);
+      }
+    } catch (err) {
+      console.warn('Guest email dispatch warning:', err.message);
     }
-    addCronLog('GUEST_EMAIL', `Sent "${subject}" to guests: ${validGuests.map(g => g.email).join(', ')}`);
-  } catch (err) {
-    console.warn('Guest email dispatch warning:', err.message);
-  }
-  return count;
+  });
+
+  return validGuests.length;
 }
 
 // Timezone-locked UAE (Asia/Dubai, GMT+04:00) Date & Time Formatters
