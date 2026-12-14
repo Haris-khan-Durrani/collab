@@ -1926,6 +1926,24 @@ function renderWeeklyMeetingsCalendar() {
   const label = document.getElementById('weekly-calendar-range-label');
   if (label) label.textContent = `${fmt(days[0])} – ${fmt(days[6])} ${days[6].getFullYear()}`;
 
+  // Fetch external Google Calendar appointments for this week (cached per week range)
+  const weekStartStr = localDateStr(days[0]);
+  const weekEndStr = localDateStr(days[6]);
+  const weekKey = `${weekStartStr}__${weekEndStr}`;
+  state.externalGcalByWeek = state.externalGcalByWeek || {};
+  if (!state.externalGcalByWeek[weekKey]) {
+    state.externalGcalByWeek[weekKey] = { loading: true, events: [] };
+    apiFetch(`/api/schedule/external-events?start=${weekStartStr}&end=${weekEndStr}`)
+      .then(res => {
+        state.externalGcalByWeek[weekKey] = { loading: false, events: Array.isArray(res.events) ? res.events : [] };
+        if (state.meetingsTabMode === 'calendar') renderWeeklyMeetingsCalendar();
+      })
+      .catch(() => {
+        state.externalGcalByWeek[weekKey] = { loading: false, events: [] };
+      });
+  }
+  const externalWeekEvents = state.externalGcalByWeek[weekKey]?.events || [];
+
   grid.innerHTML = days.map(d => {
     const dStr = localDateStr(d);
     const isToday = dStr === todayStr;
@@ -1963,6 +1981,17 @@ function renderWeeklyMeetingsCalendar() {
           else if (freq === 'biweekly') matches = diffDays >= 0 && diffDays % 14 === 0;
           else if (freq === 'monthly') matches = candDt.getUTCDate() === anchorDt.getUTCDate();
           else if (freq === 'yearly') matches = candDt.getUTCDate() === anchorDt.getUTCDate() && candDt.getUTCMonth() === anchorDt.getUTCMonth();
+          else if (freq === 'custom') {
+            const n = Math.max(1, Number(rule.interval_count) || 1);
+            const u = String(rule.interval_unit || 'weeks').toLowerCase();
+            if (u === 'days') matches = diffDays >= 0 && diffDays % n === 0;
+            else if (u === 'months') {
+              const monthDiff = (candDt.getUTCFullYear() - anchorDt.getUTCFullYear()) * 12 + (candDt.getUTCMonth() - anchorDt.getUTCMonth());
+              matches = monthDiff >= 0 && monthDiff % n === 0 && candDt.getUTCDate() === anchorDt.getUTCDate();
+            } else {
+              matches = diffDays >= 0 && diffDays % (n * 7) === 0;
+            }
+          }
 
           if (matches) {
             const stT = String(rule.start_time || '10:00').substring(0, 5);
@@ -1985,7 +2014,8 @@ function renderWeeklyMeetingsCalendar() {
       }
     }
 
-    const dayMeetings = [...realDayMeetings, ...projectedDayMeetings]
+    const extDayEvents = externalWeekEvents.filter(ev => ev.date === dStr);
+    const dayMeetings = [...realDayMeetings, ...projectedDayMeetings, ...extDayEvents]
       .sort((a, b) => String(a.start_date_time).localeCompare(String(b.start_date_time)));
 
     const cards = dayMeetings.map(m => {
@@ -2020,6 +2050,25 @@ function renderWeeklyMeetingsCalendar() {
       const attLine = (att.marked || att.guests_marked)
         ? `<div class="text-[10px] font-semibold text-slate-600 dark:text-slate-300">👥 ${(att.present || 0) + (att.late || 0)}/${att.total || 0} team${att.guests_total ? ` • 🎟️ ${att.guests_present || 0}/${att.guests_total} guests` : ''}</div>`
         : `<div class="text-[10px] text-slate-500">👥 ${(m.users || []).length} team${(m.guests || []).length ? ` • 🎟️ ${(m.guests || []).length} guests` : ''}</div>`;
+
+      if (m.is_external_gcal) {
+        const joinLink = m.meet_link || (/^https?:\/\//i.test(m.location || '') ? m.location : '');
+        return `
+          <div class="p-2.5 rounded-lg border border-purple-300 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/30 space-y-1">
+            <div class="flex items-center justify-between gap-1">
+              <span class="font-mono text-[11px] font-bold text-purple-900 dark:text-purple-200">${m.is_all_day ? 'All Day' : `${st} – ${en}`}</span>
+              <span class="px-1.5 py-0.5 rounded bg-purple-600 text-white text-[9px] font-bold">📅 EXTERNAL</span>
+            </div>
+            <div class="text-xs font-bold leading-snug text-slate-900 dark:text-white">${escapeHtml(m.title)}</div>
+            ${m.location && !joinLink ? `<div class="text-[10px] text-purple-800 dark:text-purple-300 truncate">📍 ${escapeHtml(m.location)}</div>` : ''}
+            ${(m.attendees && m.attendees.length) ? `<div class="text-[10px] text-slate-500">👥 ${m.attendees.length} attendee(s)</div>` : ''}
+            <div class="flex flex-wrap gap-1 pt-1">
+              ${joinLink ? `<a href="${escapeHtml(joinLink)}" target="_blank" rel="noopener" class="px-2 py-1 rounded bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold">🔗 Join ↗</a>` : ''}
+              ${m.html_link ? `<a href="${escapeHtml(m.html_link)}" target="_blank" rel="noopener" class="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-purple-200 dark:border-purple-700 text-purple-700 dark:text-purple-300 text-[10px] font-semibold">Google Cal ↗</a>` : ''}
+            </div>
+          </div>
+        `;
+      }
 
       if (m.is_projected) {
         return `
@@ -2293,9 +2342,16 @@ window.updateMeetingNextSlotPreview = function() {
   const slots = [];
   const skipped = [];
 
+  const customN = Math.max(1, Math.min(365, Number(document.getElementById('mt-custom-interval')?.value) || 1));
+  const customU = document.getElementById('mt-custom-unit')?.value || 'weeks';
+
   for (let i = 0; i < 3; i++) {
     const dt = new Date(curStr + 'T12:00:00Z');
-    if (freq === 'daily') dt.setUTCDate(dt.getUTCDate() + 1);
+    if (freq === 'custom') {
+      if (customU === 'days') dt.setUTCDate(dt.getUTCDate() + customN);
+      else if (customU === 'months') dt.setUTCMonth(dt.getUTCMonth() + customN);
+      else dt.setUTCDate(dt.getUTCDate() + customN * 7);
+    } else if (freq === 'daily') dt.setUTCDate(dt.getUTCDate() + 1);
     else if (freq === 'weekly') dt.setUTCDate(dt.getUTCDate() + 7);
     else if (freq === 'biweekly') dt.setUTCDate(dt.getUTCDate() + 14);
     else if (freq === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + 1);
@@ -2821,6 +2877,8 @@ window.setMeetingRecurrence = function(freq) {
         : 'font-semibold bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
     }`;
   });
+  const customWrap = document.getElementById('mt-custom-interval-wrap');
+  if (customWrap) customWrap.classList.toggle('hidden', freq !== 'custom');
   if (typeof updateMeetingNextSlotPreview === 'function') updateMeetingNextSlotPreview();
 };
 
@@ -6163,6 +6221,12 @@ window.loadEmailSettings = async function() {
       if (enEl) enEl.checked = Boolean(gc.enabled);
       const smEl = document.getElementById('gcal-sync-meetings');
       if (smEl) smEl.checked = gc.sync_meetings !== false;
+      const showExtEl = document.getElementById('gcal-show-external');
+      if (showExtEl) showExtEl.checked = gc.show_external_events !== false;
+      const remExtEl = document.getElementById('gcal-remind-external');
+      if (remExtEl) remExtEl.checked = gc.remind_external_events !== false;
+      const remGuestEl = document.getElementById('gcal-remind-external-guests');
+      if (remGuestEl) remGuestEl.checked = Boolean(gc.remind_external_guests);
 
       const gPill = document.getElementById('gcal-status-pill');
       if (gPill) {
@@ -7750,6 +7814,8 @@ function bindEvents() {
       meeting_mode_detail: (document.getElementById('mt-mode-detail')?.value || '').trim(),
       is_recurring: recFreq !== 'none',
       recurring_frequency: recFreq !== 'none' ? recFreq : null,
+      recurring_interval: recFreq === 'custom' ? Math.max(1, Number(document.getElementById('mt-custom-interval')?.value) || 1) : 1,
+      recurring_unit: recFreq === 'custom' ? (document.getElementById('mt-custom-unit')?.value || 'weeks') : 'weeks',
       agenda_notes: document.getElementById('mt-agenda-notes').value || '',
       send_email_notification: document.getElementById('mt-send-email').checked,
       notify_mode,
@@ -8107,6 +8173,9 @@ function bindEvents() {
     const payload = {
       enabled: document.getElementById('gcal-enabled').checked,
       sync_meetings: document.getElementById('gcal-sync-meetings').checked,
+      show_external_events: document.getElementById('gcal-show-external')?.checked !== false,
+      remind_external_events: document.getElementById('gcal-remind-external')?.checked !== false,
+      remind_external_guests: Boolean(document.getElementById('gcal-remind-external-guests')?.checked),
       client_id: document.getElementById('gcal-client-id').value.trim(),
       client_secret: document.getElementById('gcal-client-secret').value.trim(),
       calendar_id: document.getElementById('gcal-calendar-id').value.trim() || 'primary'

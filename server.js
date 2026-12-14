@@ -385,6 +385,9 @@ async function getGoogleCalendarSettings() {
     connected_email: '',
     sync_meetings: true,
     sync_tasks: false,
+    show_external_events: true,
+    remind_external_events: true,
+    remind_external_guests: false,
     feed_secret: ''
   };
   try {
@@ -397,6 +400,9 @@ async function getGoogleCalendarSettings() {
       enabled: Boolean(parsed.enabled),
       sync_meetings: parsed.sync_meetings !== false,
       sync_tasks: Boolean(parsed.sync_tasks),
+      show_external_events: parsed.show_external_events !== false,
+      remind_external_events: parsed.remind_external_events !== false,
+      remind_external_guests: Boolean(parsed.remind_external_guests),
       calendar_id: String(parsed.calendar_id || 'primary').trim() || 'primary'
     };
   } catch {
@@ -419,6 +425,9 @@ async function saveGoogleCalendarSettings(input) {
     connected_email: input.connected_email !== undefined ? String(input.connected_email) : current.connected_email,
     sync_meetings: input.sync_meetings !== undefined ? Boolean(input.sync_meetings) : current.sync_meetings,
     sync_tasks: input.sync_tasks !== undefined ? Boolean(input.sync_tasks) : current.sync_tasks,
+    show_external_events: input.show_external_events !== undefined ? Boolean(input.show_external_events) : current.show_external_events,
+    remind_external_events: input.remind_external_events !== undefined ? Boolean(input.remind_external_events) : current.remind_external_events,
+    remind_external_guests: input.remind_external_guests !== undefined ? Boolean(input.remind_external_guests) : current.remind_external_guests,
     feed_secret: current.feed_secret || crypto.randomBytes(16).toString('hex')
   };
   const jsonStr = JSON.stringify(clean);
@@ -526,9 +535,45 @@ function formatMeetingModeTemplate(mode = 'on_location', detail = '') {
   };
 }
 
-function buildGoogleCalendarRRule(frequency, calCfg = null) {
+function stepRecurringUtcDate(dt, frequency, intervalCount = 1, intervalUnit = null) {
+  const freq = String(frequency || 'weekly').toLowerCase();
+  const count = Math.max(1, Math.min(365, Number(intervalCount) || 1));
+  const unit = String(intervalUnit || '').toLowerCase();
+  if (freq === 'custom') {
+    if (unit === 'days' || unit === 'day') dt.setUTCDate(dt.getUTCDate() + count);
+    else if (unit === 'months' || unit === 'month') dt.setUTCMonth(dt.getUTCMonth() + count);
+    else dt.setUTCDate(dt.getUTCDate() + count * 7); // weeks default
+    return;
+  }
+  if (freq === 'daily') dt.setUTCDate(dt.getUTCDate() + 1);
+  else if (freq === 'weekly') dt.setUTCDate(dt.getUTCDate() + 7);
+  else if (freq === 'biweekly') dt.setUTCDate(dt.getUTCDate() + 14);
+  else if (freq === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + 1);
+  else if (freq === 'yearly') dt.setUTCFullYear(dt.getUTCFullYear() + 1);
+  else dt.setUTCDate(dt.getUTCDate() + 7);
+}
+
+function formatRecurringLabel(frequency, intervalCount = 1, intervalUnit = 'weeks') {
+  const freq = String(frequency || '').toLowerCase();
+  if (freq === 'custom') {
+    const n = Math.max(1, Number(intervalCount) || 1);
+    const u = String(intervalUnit || 'weeks').toLowerCase();
+    const uLabel = n === 1 ? u.replace(/s$/, '') : (u.endsWith('s') ? u : `${u}s`);
+    return `Every ${n} ${uLabel}`;
+  }
+  return freq || 'weekly';
+}
+
+function buildGoogleCalendarRRule(frequency, calCfg = null, intervalCount = 1, intervalUnit = null) {
   const freq = String(frequency || '').toLowerCase();
   if (!freq || freq === 'none') return null;
+  if (freq === 'custom') {
+    const n = Math.max(1, Math.min(365, Number(intervalCount) || 1));
+    const u = String(intervalUnit || 'weeks').toLowerCase();
+    if (u === 'days' || u === 'day') return [`RRULE:FREQ=DAILY;INTERVAL=${n}`];
+    if (u === 'months' || u === 'month') return [`RRULE:FREQ=MONTHLY;INTERVAL=${n}`];
+    return [`RRULE:FREQ=WEEKLY;INTERVAL=${n}`];
+  }
   if (freq === 'daily') {
     if (calCfg && calCfg.pause_recurring_meetings && Array.isArray(calCfg.weekly_off_days) && calCfg.weekly_off_days.length) {
       const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
@@ -617,6 +662,138 @@ async function deleteGoogleCalendarEvent(eventId) {
       headers: { Authorization: `Bearer ${token}` }
     });
   } catch { /* ignore */ }
+}
+
+const externalGcalCache = new Map(); // key: `${start}__${end}` -> { fetchedAt, events }
+
+function toUaeDateTimeParts(isoStr) {
+  if (!isoStr) return null;
+  // All-day event (YYYY-MM-DD)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(isoStr))) {
+    return { date: String(isoStr), time: '09:00', isAllDay: true };
+  }
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return null;
+  // Shift to UAE (UTC+4)
+  const uae = new Date(d.getTime() + 4 * 60 * 60 * 1000);
+  const date = `${uae.getUTCFullYear()}-${String(uae.getUTCMonth() + 1).padStart(2, '0')}-${String(uae.getUTCDate()).padStart(2, '0')}`;
+  const time = `${String(uae.getUTCHours()).padStart(2, '0')}:${String(uae.getUTCMinutes()).padStart(2, '0')}`;
+  return { date, time, isAllDay: false };
+}
+
+async function fetchExternalGoogleCalendarEvents(rangeStart, rangeEnd, forceRefresh = false) {
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    if (!cfg.enabled || !cfg.refresh_token || !cfg.show_external_events) return [];
+    const cacheKey = `${cfg.calendar_id || 'primary'}__${rangeStart}__${rangeEnd}`;
+    const cached = externalGcalCache.get(cacheKey);
+    if (!forceRefresh && cached && (Date.now() - cached.fetchedAt) < 2 * 60 * 1000) {
+      return cached.events;
+    }
+
+    const token = await getValidGoogleAccessToken(cfg);
+    if (!token) return [];
+
+    const calId = encodeURIComponent(cfg.calendar_id || 'primary');
+    const timeMin = encodeURIComponent(`${rangeStart}T00:00:00+04:00`);
+    const timeMax = encodeURIComponent(`${rangeEnd}T23:59:59+04:00`);
+    const resp = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?timeMin=${timeMin}&timeMax=${timeMax}&singleEvents=true&orderBy=startTime&maxResults=250`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    const items = Array.isArray(data.items) ? data.items : [];
+
+    // Deduplicate against events created by Task Manager
+    const govStore = await getMeetingGovernanceStore();
+    const knownEventIds = new Set();
+    Object.values(govStore.records || {}).forEach(r => { if (r && r.google_event_id) knownEventIds.add(r.google_event_id); });
+    (govStore.recurringRules || []).forEach(r => { if (r && r.google_event_id) knownEventIds.add(r.google_event_id); });
+
+    const [tmMeetings] = await pool.query(
+      'SELECT title, DATE(start_date_time) AS dt FROM meetings WHERE DATE(start_date_time) BETWEEN ? AND ?',
+      [rangeStart, rangeEnd]
+    );
+    const knownTitleDates = new Set(tmMeetings.map(m => `${String(m.dt).substring(0, 10)}__${String(m.title || '').trim().toLowerCase()}`));
+
+    const externalEvents = [];
+    for (const ev of items) {
+      if (!ev || !ev.id || ev.status === 'cancelled') continue;
+      if (knownEventIds.has(ev.id) || (ev.recurringEventId && knownEventIds.has(ev.recurringEventId))) continue;
+      if (String(ev.description || '').includes('via Task Manager') || String(ev.description || '').includes('synced from Task Manager')) continue;
+
+      const startParts = toUaeDateTimeParts(ev.start?.dateTime || ev.start?.date);
+      const endParts = toUaeDateTimeParts(ev.end?.dateTime || ev.end?.date);
+      if (!startParts) continue;
+      const evTitle = String(ev.summary || 'External Booked Appointment').trim();
+      if (knownTitleDates.has(`${startParts.date}__${evTitle.toLowerCase()}`)) continue;
+
+      const endTime = (endParts && !startParts.isAllDay) ? endParts.time : '10:00';
+      const meetLink = ev.hangoutLink || (ev.conferenceData?.entryPoints || []).find(ep => ep.entryPointType === 'video')?.uri || '';
+      const attendees = Array.isArray(ev.attendees)
+        ? ev.attendees.filter(a => a && a.email && !a.resource).map(a => ({
+            email: String(a.email).trim().toLowerCase(),
+            name: String(a.displayName || a.email).trim(),
+            responseStatus: a.responseStatus || 'needsAction'
+          }))
+        : [];
+
+      externalEvents.push({
+        id: `gcal_${ev.id}`,
+        google_event_id: ev.id,
+        is_external_gcal: true,
+        title: evTitle,
+        date: startParts.date,
+        start_time: startParts.time,
+        end_time: endTime > startParts.time ? endTime : startParts.time,
+        is_all_day: startParts.isAllDay,
+        start_date_time: `${startParts.date} ${startParts.time}:00`,
+        end_date_time: `${startParts.date} ${endTime > startParts.time ? endTime : startParts.time}:00`,
+        location: String(ev.location || meetLink || '').trim(),
+        meet_link: String(meetLink || '').trim(),
+        description: String(ev.description || '').trim().slice(0, 500),
+        html_link: String(ev.htmlLink || '').trim(),
+        organizer_email: String(ev.organizer?.email || '').trim().toLowerCase(),
+        connected_email: String(cfg.connected_email || '').trim().toLowerCase(),
+        attendees,
+        attendee_emails: attendees.map(a => a.email)
+      });
+    }
+
+    externalGcalCache.set(cacheKey, { fetchedAt: Date.now(), events: externalEvents });
+    return externalEvents;
+  } catch (err) {
+    console.warn('External Google Calendar fetch warning:', err.message);
+    return [];
+  }
+}
+
+async function getExternalReminderLog() {
+  try {
+    const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_gcal_ext_reminders' LIMIT 1");
+    if (!rows.length || !rows[0].value) return {};
+    const parsed = JSON.parse(rows[0].value);
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveExternalReminderLog(logObj) {
+  // Prune entries older than 30 days
+  const cutoff = Date.now() - 30 * 86400000;
+  const pruned = {};
+  Object.entries(logObj || {}).forEach(([k, ts]) => {
+    if (Number(ts) >= cutoff) pruned[k] = ts;
+  });
+  const jsonStr = JSON.stringify(pruned);
+  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_gcal_ext_reminders' LIMIT 1");
+  if (rows.length) {
+    await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_gcal_ext_reminders'", [jsonStr]);
+  } else {
+    await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_gcal_ext_reminders', ?, NOW(), NOW())", [jsonStr]);
+  }
 }
 
 async function queryGoogleFreeBusy(dateStr, emails = []) {
@@ -1500,20 +1677,12 @@ function computeNextRecurringSlotDate(rule, calCfg = null) {
   const dt = new Date(String(baseDateStr).substring(0, 10) + 'T12:00:00Z');
   const freq = rule.frequency || 'weekly';
 
-  if (freq === 'daily') dt.setUTCDate(dt.getUTCDate() + 1);
-  else if (freq === 'weekly') dt.setUTCDate(dt.getUTCDate() + 7);
-  else if (freq === 'biweekly') dt.setUTCDate(dt.getUTCDate() + 14);
-  else if (freq === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + 1);
-  else if (freq === 'yearly') dt.setUTCFullYear(dt.getUTCFullYear() + 1);
-  else dt.setUTCDate(dt.getUTCDate() + 7);
+  stepRecurringUtcDate(dt, freq, rule.interval_count, rule.interval_unit);
 
-  while (dt.toISOString().substring(0, 10) < nowStr) {
-    if (freq === 'daily') dt.setUTCDate(dt.getUTCDate() + 1);
-    else if (freq === 'weekly') dt.setUTCDate(dt.getUTCDate() + 7);
-    else if (freq === 'biweekly') dt.setUTCDate(dt.getUTCDate() + 14);
-    else if (freq === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + 1);
-    else if (freq === 'yearly') dt.setUTCFullYear(dt.getUTCFullYear() + 1);
-    else break;
+  let guard = 0;
+  while (dt.toISOString().substring(0, 10) < nowStr && guard < 1500) {
+    stepRecurringUtcDate(dt, freq, rule.interval_count, rule.interval_unit);
+    guard++;
   }
   const candidate = dt.toISOString().substring(0, 10);
   return calCfg ? advanceToWorkingDay(candidate, calCfg) : candidate;
@@ -1560,12 +1729,7 @@ function projectRecurringMeetingsForRange({
     if (isNaN(dt.getTime())) continue;
 
     const stepDate = (dObj) => {
-      if (freq === 'daily') dObj.setUTCDate(dObj.getUTCDate() + 1);
-      else if (freq === 'weekly') dObj.setUTCDate(dObj.getUTCDate() + 7);
-      else if (freq === 'biweekly') dObj.setUTCDate(dObj.getUTCDate() + 14);
-      else if (freq === 'monthly') dObj.setUTCMonth(dObj.getUTCMonth() + 1);
-      else if (freq === 'yearly') dObj.setUTCFullYear(dObj.getUTCFullYear() + 1);
-      else dObj.setUTCDate(dObj.getUTCDate() + 7);
+      stepRecurringUtcDate(dObj, freq, rule.interval_count, rule.interval_unit);
     };
 
     // Fast-forward to effStart
@@ -1582,15 +1746,19 @@ function projectRecurringMeetingsForRange({
 
     let count = 0;
     while (dt.toISOString().substring(0, 10) <= rangeEnd && count < 400) {
-      const candDate = dt.toISOString().substring(0, 10);
+      let candDate = dt.toISOString().substring(0, 10);
       const offInfo = respectOffDays ? getOffDayInfo(candDate, calCfg) : { isOff: false };
-      if (!offInfo.isOff && !excludedSet.has(candDate) && !existingKeys.has(`${candDate}__${titleKey}`) && !emittedForRule.has(candDate)) {
+      if (offInfo.isOff && freq !== 'daily') {
+        // For custom / weekly / monthly intervals, auto-shift off-day/holiday to next working day
+        candDate = advanceToWorkingDay(candDate, calCfg);
+      }
+      if (candDate <= rangeEnd && !(offInfo.isOff && freq === 'daily') && !excludedSet.has(candDate) && !existingKeys.has(`${candDate}__${titleKey}`) && !emittedForRule.has(candDate)) {
         emittedForRule.add(candDate);
         projected.push({
           id: `rec_${rule.id}_${candDate}`,
           is_projected_recurring: true,
           recurring_rule_id: rule.id,
-          recurring_frequency: freq,
+          recurring_frequency: formatRecurringLabel(freq, rule.interval_count, rule.interval_unit),
           title: rule.title,
           workspace_id: rule.workspace_id || 5,
           start_date_time: `${candDate} ${stTime}:00`,
@@ -2073,6 +2241,116 @@ async function runAutomatedCronJobs(isManual = false) {
 
     if (govModified) {
       await saveMeetingGovernanceStore(govStore);
+    }
+
+    // ----------------------------------------------------
+    // JOB 5B: EXTERNAL GOOGLE CALENDAR APPOINTMENTS REMINDER (1-Day & 1-Hour Before, 9 AM – 7 PM UAE)
+    // Reminds internal team (matched by email + calendar owner) and optionally external client guests
+    // ----------------------------------------------------
+    if (isBusinessHours && !(todayOffInfo.isOff && calCfg.pause_recurring_meetings)) {
+      try {
+        const gcalCfgExt = await getGoogleCalendarSettings();
+        if (gcalCfgExt.enabled && gcalCfgExt.refresh_token && gcalCfgExt.remind_external_events) {
+          const tomorrowStrExt = addDaysToDateStr(todayStr, 1);
+          const extEvents = await fetchExternalGoogleCalendarEvents(todayStr, tomorrowStrExt, false);
+          if (extEvents.length > 0) {
+            const [allActiveUsers] = await pool.query('SELECT id, first_name, last_name, email FROM users WHERE status = 1 AND email IS NOT NULL');
+            const userByEmail = new Map();
+            allActiveUsers.forEach(u => userByEmail.set(String(u.email).trim().toLowerCase(), u));
+            const ownerUser = gcalCfgExt.connected_email ? userByEmail.get(String(gcalCfgExt.connected_email).trim().toLowerCase()) : null;
+
+            const extRemLog = await getExternalReminderLog();
+            let extRemChanged = false;
+            const nowMinsUae = nowHour * 60 + Number(getLocalDateTimeStr().substring(14, 16) || 0);
+            const brand = await getEmailBranding();
+
+            for (const ev of extEvents) {
+              if (ev.is_all_day) continue;
+              const isTomorrow = ev.date === tomorrowStrExt;
+              const isToday = ev.date === todayStr;
+              const evStartMins = hhmmToMins(ev.start_time);
+              const minsUntil = evStartMins - nowMinsUae;
+
+              const trigger1d = isTomorrow && !extRemLog[`${ev.google_event_id}__1d`];
+              const trigger1h = isToday && minsUntil > 0 && minsUntil <= 65 && !extRemLog[`${ev.google_event_id}__1h`];
+              if (!trigger1d && !trigger1h) continue;
+
+              const remType = trigger1h ? '1h' : '1d';
+              const remLabel = trigger1h ? 'Starting in ~1 Hour' : 'Tomorrow (1-Day Advance Reminder)';
+
+              // Match internal team members by email (fallback to connected calendar owner)
+              const matchedUserIds = new Set();
+              const externalGuests = [];
+              const seenEmails = new Set();
+              (ev.attendees || []).forEach(a => {
+                if (!a.email || seenEmails.has(a.email)) return;
+                seenEmails.add(a.email);
+                const u = userByEmail.get(a.email);
+                if (u) matchedUserIds.add(Number(u.id));
+                else externalGuests.push({ name: a.name || a.email, email: a.email });
+              });
+              if (ev.organizer_email && userByEmail.has(ev.organizer_email)) {
+                matchedUserIds.add(Number(userByEmail.get(ev.organizer_email).id));
+              }
+              if (matchedUserIds.size === 0 && ownerUser) {
+                matchedUserIds.add(Number(ownerUser.id));
+              }
+
+              const detailCard = buildExecutiveDetailTable([
+                { label: 'Appointment', value: ev.title, bold: true },
+                { label: 'Source', value: 'External Google Calendar Booking' },
+                { label: 'Date', value: ev.date, bold: true },
+                { label: 'Time Slot', value: `${formatTime12h(ev.start_time)} – ${formatTime12h(ev.end_time)} (UAE GMT+4)`, bold: true },
+                ev.location ? { label: ev.meet_link ? 'Meeting Link' : 'Location', value: ev.location } : null
+              ], {
+                accentColor: brand.accent_color,
+                headerBg: brand.header_bg,
+                ctaUrl: ev.meet_link || ev.html_link || '',
+                ctaLabel: ev.meet_link ? 'Join Appointment →' : (ev.html_link ? 'Open in Google Calendar →' : '')
+              });
+
+              if (matchedUserIds.size > 0) {
+                await notifyUsersAndSendEmail({
+                  workspace_id: 5,
+                  from_user_id: ownerUser ? ownerUser.id : 1,
+                  type: 'meeting',
+                  type_id: 0,
+                  action: 'reminder',
+                  title: `📅 External Appointment Reminder (${remLabel}): ${ev.title}`,
+                  message: `Reminder: External appointment "${ev.title}" on ${ev.date} (${formatTime12h(ev.start_time)} – ${formatTime12h(ev.end_time)}).${ev.location ? ` Location/Link: ${ev.location}` : ''}`,
+                  emailSubject: `[Appointment Reminder • ${remLabel}] ${ev.title} — ${ev.date} (${formatTime12h(ev.start_time)})`,
+                  emailHtml: `
+                    <p style="margin:0 0 8px 0;color:#4a443a;">This is an automated <strong>${remLabel}</strong> for your upcoming Google Calendar appointment:</p>
+                    ${detailCard}
+                  `,
+                  user_ids: Array.from(matchedUserIds),
+                  send_email: true
+                });
+              }
+
+              if (gcalCfgExt.remind_external_guests && externalGuests.length > 0) {
+                await sendEmailToGuests(externalGuests, {
+                  subject: `Reminder: ${ev.title} — ${ev.date} (${formatTime12h(ev.start_time)})`,
+                  html: `
+                    <p style="margin:0 0 8px 0;color:#4a443a;">This is a friendly reminder for your upcoming scheduled appointment (<strong>${remLabel}</strong>):</p>
+                    ${detailCard}
+                  `
+                });
+              }
+
+              extRemLog[`${ev.google_event_id}__${remType}`] = Date.now();
+              extRemChanged = true;
+              summary.meetingAlerts++;
+              cronState.meetingAlertsSent++;
+              addCronLog('GCAL_EXT_REM', `Sent ${remType} reminder for external Google Calendar appointment "${ev.title}" (${ev.date} ${ev.start_time})`);
+            }
+
+            if (extRemChanged) await saveExternalReminderLog(extRemLog);
+          }
+        }
+      } catch (extErr) {
+        console.warn('External Google Calendar reminder error:', extErr.message);
+      }
     }
 
     // ----------------------------------------------------
@@ -4606,7 +4884,9 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       meeting_mode = 'on_location', // 'on_location' | 'online' | 'on_call'
       meeting_mode_detail = '',
       is_recurring = false,
-      recurring_frequency = 'weekly', // 'daily' | 'weekly' | 'biweekly' | 'monthly'
+      recurring_frequency = 'weekly', // 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'custom'
+      recurring_interval = 1,
+      recurring_unit = 'weeks', // 'days' | 'weeks' | 'months'
       generate_future_weeks = 4, // Auto-populate next N occurrences on the weekly calendar
       agenda_notes = '',
       send_email_notification = true,
@@ -4740,13 +5020,23 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
 
     const modeTpl = formatMeetingModeTemplate(meeting_mode, meeting_mode_detail);
 
+    const cleanIntervalCount = Math.max(1, Math.min(365, Number(recurring_interval) || 1));
+    const cleanIntervalUnit = ['days', 'weeks', 'months'].includes(String(recurring_unit || '').toLowerCase())
+      ? String(recurring_unit).toLowerCase()
+      : 'weeks';
+    const recurringDisplayLabel = is_recurring
+      ? formatRecurringLabel(recurring_frequency || 'weekly', cleanIntervalCount, cleanIntervalUnit)
+      : null;
+
     govStore.records[meetingId] = {
       meeting_id: meetingId,
       scope: scope === 'individual' ? 'individual' : 'team',
       meeting_mode: modeTpl.mode,
       meeting_mode_detail: modeTpl.detail,
       is_recurring: Boolean(is_recurring),
-      recurring_frequency: is_recurring ? (recurring_frequency || 'weekly') : null,
+      recurring_frequency: recurringDisplayLabel,
+      recurring_interval: cleanIntervalCount,
+      recurring_unit: cleanIntervalUnit,
       recurring_rule_id: ruleId,
       status: 'scheduled',
       attendance: initialAttendance,
@@ -4772,11 +5062,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
 
     for (let i = 1; i <= futureCount; i++) {
       const dt = new Date(curDateStr + 'T12:00:00Z');
-      if (recurring_frequency === 'daily') dt.setUTCDate(dt.getUTCDate() + 1);
-      else if (recurring_frequency === 'weekly') dt.setUTCDate(dt.getUTCDate() + 7);
-      else if (recurring_frequency === 'biweekly') dt.setUTCDate(dt.getUTCDate() + 14);
-      else if (recurring_frequency === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + 1);
-      else dt.setUTCDate(dt.getUTCDate() + 7);
+      stepRecurringUtcDate(dt, recurring_frequency || 'weekly', cleanIntervalCount, cleanIntervalUnit);
 
       let nextDateStr = dt.toISOString().substring(0, 10);
       if (skipOffDays) {
@@ -4806,7 +5092,9 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         meeting_mode: modeTpl.mode,
         meeting_mode_detail: modeTpl.detail,
         is_recurring: true,
-        recurring_frequency: recurring_frequency || 'weekly',
+        recurring_frequency: recurringDisplayLabel,
+        recurring_interval: cleanIntervalCount,
+        recurring_unit: cleanIntervalUnit,
         recurring_rule_id: ruleId,
         status: 'scheduled',
         attendance: JSON.parse(JSON.stringify(initialAttendance)),
@@ -4834,6 +5122,9 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         meeting_mode: modeTpl.mode,
         meeting_mode_detail: modeTpl.detail,
         frequency: recurring_frequency || 'weekly',
+        interval_count: cleanIntervalCount,
+        interval_unit: cleanIntervalUnit,
+        frequency_label: recurringDisplayLabel,
         start_time,
         end_time,
         user_ids: finalUserIds,
@@ -4871,7 +5162,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
     });
 
     const gcalRecurrence = (is_recurring && recurring_frequency)
-      ? buildGoogleCalendarRRule(recurring_frequency, calCfg)
+      ? buildGoogleCalendarRRule(recurring_frequency, calCfg, cleanIntervalCount, cleanIntervalUnit)
       : null;
 
     syncMeetingToGoogleCalendar({
@@ -5375,7 +5666,9 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       : [[]];
     const editAttEmails = [...editAttRows.map(r => r.email), ...finalGuests.map(g => g.email).filter(Boolean)];
     const isSeriesSync = Boolean(update_recurring_series && matchedRule);
-    const editRecurrence = isSeriesSync ? buildGoogleCalendarRRule(matchedRule.frequency, editCalCfg) : null;
+    const editRecurrence = isSeriesSync
+      ? buildGoogleCalendarRRule(matchedRule.frequency, editCalCfg, matchedRule.interval_count, matchedRule.interval_unit)
+      : null;
     const targetGcalEventId = isSeriesSync
       ? (matchedRule.google_event_id || rec.google_event_id || null)
       : (rec.google_event_id || null);
@@ -7192,6 +7485,19 @@ app.post('/api/whatsapp-settings/test', authMiddleware, async (req, res) => {
 });
 
 // ==========================================
+// External Google Calendar Appointments (Booked outside Task Manager)
+app.get('/api/schedule/external-events', authMiddleware, async (req, res) => {
+  try {
+    const start = req.query.start || getLocalDateStr();
+    const end = req.query.end || addDaysToDateStr(start, 6);
+    const forceRefresh = req.query.refresh === '1';
+    const events = await fetchExternalGoogleCalendarEvents(start, end, forceRefresh);
+    res.json({ error: false, events });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
 // TEAM AVAILABILITY (FREE / BOOKED) & LIVE ICS FEED
 // ==========================================
 app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
@@ -7239,9 +7545,12 @@ app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
 
     const gcalCfg = await getGoogleCalendarSettings();
     const googleConnected = Boolean(gcalCfg.enabled && gcalCfg.refresh_token);
-    const googleBusyByEmail = googleConnected
-      ? await queryGoogleFreeBusy(dateStr, users.map(u => u.email))
-      : {};
+    const [googleBusyByEmail, externalGcalEventsAvail] = googleConnected
+      ? await Promise.all([
+          queryGoogleFreeBusy(dateStr, users.map(u => u.email)),
+          fetchExternalGoogleCalendarEvents(dateStr, dateStr, false)
+        ])
+      : [{}, []];
 
     const calCfg = await getHolidayCalendarConfig();
     const offDayInfo = getOffDayInfo(dateStr, calCfg);
@@ -7270,6 +7579,23 @@ app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
             title: m.title,
             start_time: String(m.start_date_time).substring(11, 16),
             end_time: String(m.end_date_time).substring(11, 16)
+          });
+        }
+      });
+
+      // Include external Google Calendar appointments (with real titles!) matched by user email or calendar owner
+      const uEmailLower = String(u.email || '').trim().toLowerCase();
+      externalGcalEventsAvail.forEach(ev => {
+        if (ev.is_all_day) return;
+        const matched = (uEmailLower && (ev.attendee_emails.includes(uEmailLower) || ev.organizer_email === uEmailLower)) ||
+          (ev.attendee_emails.length === 0 && uEmailLower && uEmailLower === ev.connected_email);
+        if (matched) {
+          blocks.push({
+            type: 'google',
+            id: ev.id,
+            title: `📅 ${ev.title} (External)`,
+            start_time: ev.start_time,
+            end_time: ev.end_time
           });
         }
       });
@@ -7504,7 +7830,30 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
       filterUserId: targetUserId,
       heldWsIds
     });
-    const allMeetingsForCal = [...meetings, ...projectedCalMeetings];
+
+    // Also pull external Google Calendar appointments for this user (for day/week/month views)
+    let externalCalMeetings = [];
+    if (view !== 'yearly') {
+      const extAll = await fetchExternalGoogleCalendarEvents(rangeStart, rangeEnd, false);
+      const targetEmailLower = String(userRow.email || '').trim().toLowerCase();
+      externalCalMeetings = extAll
+        .filter(ev => {
+          if (ev.is_all_day) return false;
+          if (targetEmailLower && (ev.attendee_emails.includes(targetEmailLower) || ev.organizer_email === targetEmailLower)) return true;
+          if (ev.attendee_emails.length === 0 && targetEmailLower && targetEmailLower === ev.connected_email) return true;
+          return false;
+        })
+        .map(ev => ({
+          id: ev.id,
+          is_external_gcal: true,
+          title: `📅 ${ev.title} (External)`,
+          start_date_time: ev.start_date_time,
+          end_date_time: ev.end_date_time,
+          participants_count: ev.attendees.length || 1
+        }));
+    }
+
+    const allMeetingsForCal = [...meetings, ...projectedCalMeetings, ...externalCalMeetings];
     const userPayload = {
       id: userRow.id,
       name: `${userRow.first_name} ${userRow.last_name || ''}`.trim(),
@@ -7854,6 +8203,9 @@ app.get('/api/google-calendar/settings', authMiddleware, async (req, res) => {
         connected_email: cfg.connected_email || '',
         sync_meetings: cfg.sync_meetings,
         sync_tasks: cfg.sync_tasks,
+        show_external_events: cfg.show_external_events,
+        remind_external_events: cfg.remind_external_events,
+        remind_external_guests: cfg.remind_external_guests,
         redirect_uri: `${baseOrigin}/api/google-calendar/callback`,
         company_feed_url: `${baseOrigin}/api/calendar/feed/company/${makeUserFeedToken('all', cfg.feed_secret)}.ics`
       }
@@ -8027,7 +8379,7 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
         : [[]];
       const guestEmails = (rule.guests || []).map(g => g.email).filter(Boolean);
       const startAnchor = computeNextRecurringSlotDate(rule, calCfg.pause_recurring_meetings ? calCfg : null) || todayStr;
-      const rrule = buildGoogleCalendarRRule(rule.frequency, calCfg);
+      const rrule = buildGoogleCalendarRRule(rule.frequency, calCfg, rule.interval_count, rule.interval_unit);
       const resSync = await syncMeetingToGoogleCalendar({
         meetingId: `rule_${rule.id}`,
         title: rule.title,
