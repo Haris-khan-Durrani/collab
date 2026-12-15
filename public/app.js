@@ -2673,7 +2673,19 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
     if (m.workspace_id) document.getElementById('mt-workspace').value = m.workspace_id;
     syncMeetingDateTimeMinAndPresets(true);
 
-    setMeetingRecurrence(m.is_recurring && m.recurring_frequency ? m.recurring_frequency : 'none');
+    document.querySelectorAll('input[name="mt_weekdays"]').forEach(cb => {
+      cb.checked = Array.isArray(m.recurring_weekdays) && m.recurring_weekdays.includes(Number(cb.value));
+    });
+    if (document.getElementById('mt-custom-interval')) {
+      document.getElementById('mt-custom-interval').value = m.recurring_interval || 2;
+    }
+    if (document.getElementById('mt-custom-unit') && m.recurring_unit) {
+      document.getElementById('mt-custom-unit').value = m.recurring_unit;
+    }
+    const editFreqKey = m.is_recurring
+      ? (m.recurring_raw_frequency || (Array.isArray(m.recurring_weekdays) && m.recurring_weekdays.length ? 'weekdays' : (['daily', 'weekly', 'monthly', 'custom', 'weekdays'].includes(String(m.recurring_frequency || '').toLowerCase()) ? String(m.recurring_frequency).toLowerCase() : 'weekly')))
+      : 'none';
+    setMeetingRecurrence(editFreqKey);
     setMeetingScope(m.scope || 'team');
     setMeetingMode(m.meeting_mode || 'on_location', m.meeting_mode_detail || '');
     const existingUserIds = (m.users || []).map(u => Number(u.id));
@@ -2704,6 +2716,7 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
       document.getElementById('mt-workspace').value = state.selectedWorkspace;
     }
 
+    document.querySelectorAll('input[name="mt_weekdays"]').forEach(cb => { cb.checked = false; });
     setMeetingRecurrence('none');
     setMeetingScope(preselectedScope);
     const md = state.meetingDefaults || {};

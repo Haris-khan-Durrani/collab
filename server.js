@@ -4208,6 +4208,7 @@ app.put('/api/projects/:id', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Project updated successfully' });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -4253,6 +4254,7 @@ app.post('/api/projects/:id/duplicate', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Project duplicated successfully', id: newProjId });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -4296,6 +4298,7 @@ app.delete('/api/projects/:id', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Project deleted successfully' });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -4796,6 +4799,7 @@ app.put('/api/tasks/:id', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Task updated successfully' });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -4821,6 +4825,7 @@ app.delete('/api/tasks/:id', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Task deleted successfully' });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -4885,7 +4890,19 @@ app.get('/api/meetings', authMiddleware, async (req, res) => {
         m.scope = rec.scope || (m.users.length <= 2 ? 'individual' : 'team');
         m.is_recurring = Boolean(rec.is_recurring);
         m.recurring_frequency = rec.recurring_frequency || null;
+        m.recurring_interval = rec.recurring_interval || 1;
+        m.recurring_unit = rec.recurring_unit || 'weeks';
+        m.recurring_weekdays = Array.isArray(rec.recurring_weekdays) ? rec.recurring_weekdays : [];
         m.recurring_rule_id = rec.recurring_rule_id || null;
+        if (m.recurring_rule_id) {
+          const ruleMatch = (govStore.recurringRules || []).find(r => r.id === m.recurring_rule_id);
+          if (ruleMatch) {
+            m.recurring_raw_frequency = ruleMatch.frequency || null;
+            if (!m.recurring_weekdays.length && Array.isArray(ruleMatch.weekdays)) {
+              m.recurring_weekdays = ruleMatch.weekdays;
+            }
+          }
+        }
         m.meeting_status = rec.status || 'scheduled';
         m.attendance = rec.attendance || {};
         m.guests = Array.isArray(rec.guests) ? rec.guests : [];
@@ -5209,6 +5226,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         recurring_frequency: recurringDisplayLabel,
         recurring_interval: cleanIntervalCount,
         recurring_unit: cleanIntervalUnit,
+        recurring_weekdays: cleanWeekdays,
         recurring_rule_id: ruleId,
         status: 'scheduled',
         attendance: JSON.parse(JSON.stringify(initialAttendance)),
@@ -5397,6 +5415,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       id: meetingId
     });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -5728,6 +5747,11 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       scope,
       meeting_mode,
       meeting_mode_detail,
+      is_recurring,
+      recurring_frequency,
+      recurring_interval,
+      recurring_unit,
+      recurring_weekdays,
       agenda_notes,
       user_ids,
       client_ids,
@@ -5834,12 +5858,31 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       meeting_mode_detail !== undefined ? meeting_mode_detail : (rec.meeting_mode_detail || '')
     );
 
+    const editRecProvided = is_recurring !== undefined;
+    const editIsRec = editRecProvided ? Boolean(is_recurring) : Boolean(rec.is_recurring);
+    const editCleanInterval = Math.max(1, Math.min(365, Number(recurring_interval !== undefined ? recurring_interval : rec.recurring_interval) || 1));
+    const editCleanUnit = ['days', 'weeks', 'months'].includes(String(recurring_unit || rec.recurring_unit || '').toLowerCase())
+      ? String(recurring_unit || rec.recurring_unit).toLowerCase()
+      : 'weeks';
+    const editCleanWeekdays = recurring_weekdays !== undefined
+      ? normalizeWeekdays(recurring_weekdays)
+      : normalizeWeekdays(rec.recurring_weekdays);
+    const editRawFreq = editIsRec ? (recurring_frequency || rec.recurring_frequency || 'weekly') : null;
+    const editRecDisplayLabel = editIsRec
+      ? formatRecurringLabel(editRawFreq, editCleanInterval, editCleanUnit, editCleanWeekdays)
+      : null;
+
     govStore.records[meetingId] = {
       ...rec,
       meeting_id: meetingId,
       scope: scope || rec.scope || (finalUserIds.length <= 2 ? 'individual' : 'team'),
       meeting_mode: editModeTpl.mode,
       meeting_mode_detail: editModeTpl.detail,
+      is_recurring: editIsRec,
+      recurring_frequency: editRecDisplayLabel,
+      recurring_interval: editCleanInterval,
+      recurring_unit: editCleanUnit,
+      recurring_weekdays: editCleanWeekdays,
       agenda_notes: agenda_notes !== undefined ? String(agenda_notes) : (rec.agenda_notes || ''),
       attendance: nextAtt,
       guests: finalGuests,
@@ -5848,14 +5891,50 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
 
     // Optionally propagate updated time, title, attendees & guests to the recurring rule AND all upcoming occurrences in this series
     let updatedSeriesCount = 0;
-    const matchedRule = (govStore.recurringRules || []).find(r =>
+    let matchedRule = (govStore.recurringRules || []).find(r =>
       (rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
       (r.is_active && String(r.title || '').trim().toLowerCase() === String(existing.title || '').trim().toLowerCase())
     );
-    if (matchedRule && !rec.recurring_rule_id) {
+    if (editRecProvided && editIsRec && !matchedRule) {
+      const newRuleId = 'mrule_' + Date.now();
+      matchedRule = {
+        id: newRuleId,
+        parent_meeting_id: meetingId,
+        title: finalTitle,
+        workspace_id: finalWsId,
+        creator_id: req.user.id,
+        scope: govStore.records[meetingId].scope,
+        meeting_mode: editModeTpl.mode,
+        meeting_mode_detail: editModeTpl.detail,
+        frequency: editRawFreq || 'weekly',
+        interval_count: editCleanInterval,
+        interval_unit: editCleanUnit,
+        weekdays: editCleanWeekdays,
+        frequency_label: editRecDisplayLabel,
+        start_time: finalStart.substring(0, 5),
+        end_time: finalEnd.substring(0, 5),
+        user_ids: finalUserIds,
+        guests: finalGuests,
+        starts_from: finalDate,
+        last_generated_date: finalDate,
+        completed_occurrences: 1,
+        is_active: true,
+        created_at: new Date().toISOString()
+      };
+      govStore.recurringRules = Array.isArray(govStore.recurringRules) ? govStore.recurringRules : [];
+      govStore.recurringRules.push(matchedRule);
+      govStore.records[meetingId].recurring_rule_id = newRuleId;
+    } else if (matchedRule && editRecProvided && editIsRec) {
+      matchedRule.frequency = editRawFreq || matchedRule.frequency || 'weekly';
+      matchedRule.interval_count = editCleanInterval;
+      matchedRule.interval_unit = editCleanUnit;
+      matchedRule.weekdays = editCleanWeekdays;
+      matchedRule.frequency_label = editRecDisplayLabel;
+      govStore.records[meetingId].recurring_rule_id = matchedRule.id;
+    } else if (matchedRule && !rec.recurring_rule_id) {
       govStore.records[meetingId].recurring_rule_id = matchedRule.id;
       govStore.records[meetingId].is_recurring = true;
-      govStore.records[meetingId].recurring_frequency = matchedRule.frequency;
+      govStore.records[meetingId].recurring_frequency = matchedRule.frequency_label || matchedRule.frequency;
     }
 
     if (update_recurring_series && matchedRule) {
@@ -6046,6 +6125,7 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       : '';
     res.json({ error: false, message: notifyLabel + seriesNote, id: meetingId, updatedSeriesCount });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -6878,6 +6958,7 @@ app.post('/api/users', authMiddleware, async (req, res) => {
       id: newUserId
     });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -6936,6 +7017,7 @@ app.put('/api/users/:id', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'User updated successfully' });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -6971,6 +7053,7 @@ app.post('/api/clients', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Client created successfully', id: clientId });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -7022,6 +7105,7 @@ app.post('/api/workspaces', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Workspace created successfully', id: wsId });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -7072,6 +7156,7 @@ app.put('/api/workspaces/:id', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Workspace updated successfully', id: wsId });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -7295,6 +7380,7 @@ app.post('/api/roles', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Role created successfully', id: roleId });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
@@ -7324,6 +7410,7 @@ app.put('/api/roles/:id', authMiddleware, async (req, res) => {
     await conn.commit();
     res.json({ error: false, message: 'Role permissions updated' });
   } catch (err) {
+    console.error('[DB Transaction Error]:', err);
     await conn.rollback();
     res.status(500).json({ error: true, message: err.message });
   } finally {
