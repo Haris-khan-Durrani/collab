@@ -5958,6 +5958,7 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       const startTimeSql = finalStart.length === 5 ? `${finalStart}:00` : finalStart;
       const endTimeSql = finalEnd.length === 5 ? `${finalEnd}:00` : finalEnd;
 
+      const allowedWeekdays = matchedRule.frequency === 'weekdays' ? normalizeWeekdays(matchedRule.weekdays) : [];
       for (const fRow of futureRows) {
         const fRec = govStore.records[fRow.id] || {};
         const belongsToSeries =
@@ -5966,6 +5967,20 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
         if (!belongsToSeries || fRec.status === 'completed') continue;
 
         const fDate = String(fRow.start_date_time).substring(0, 10);
+        // If series is now restricted to Specific Days (e.g. Friday only), remove any stale pre-seeded rows on other weekdays (e.g. old Wednesday slots)
+        if (allowedWeekdays.length > 0 && fDate) {
+          const fDow = new Date(fDate + 'T12:00:00Z').getUTCDay();
+          if (!allowedWeekdays.includes(fDow)) {
+            await pool.query('DELETE FROM meeting_user WHERE meeting_id = ?', [fRow.id]);
+            await pool.query('DELETE FROM client_meeting WHERE meeting_id = ?', [fRow.id]);
+            await pool.query('DELETE FROM meetings WHERE id = ?', [fRow.id]);
+            if (fRec.google_event_id && fRec.google_event_id !== matchedRule.google_event_id) {
+              deleteGoogleCalendarEvent(fRec.google_event_id).catch(() => {});
+            }
+            delete govStore.records[fRow.id];
+            continue;
+          }
+        }
         const fNewStartDt = `${fDate} ${startTimeSql}`;
         const fNewEndDt = `${fDate} ${endTimeSql}`;
         await pool.query(
@@ -5993,7 +6008,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
           meeting_id: fRow.id,
           recurring_rule_id: matchedRule.id,
           is_recurring: true,
-          recurring_frequency: matchedRule.frequency,
+          recurring_frequency: matchedRule.frequency_label || matchedRule.frequency,
+          recurring_weekdays: allowedWeekdays,
           scope: govStore.records[meetingId].scope,
           agenda_notes: govStore.records[meetingId].agenda_notes,
           attendance: fNextAtt,
@@ -6573,6 +6589,7 @@ app.get('/api/meetings/monthly-report', authMiddleware, async (req, res) => {
 app.delete('/api/meetings/:id', authMiddleware, async (req, res) => {
   try {
     const id = Number(req.params.id);
+    const deleteSeries = String(req.query.scope || req.body?.scope || '').toLowerCase() === 'series';
     const [mtRows] = await pool.query('SELECT title, start_date_time FROM meetings WHERE id = ? LIMIT 1', [id]);
     const deletedMt = mtRows[0] || null;
     await pool.query('DELETE FROM meeting_user WHERE meeting_id = ?', [id]);
@@ -6581,13 +6598,44 @@ app.delete('/api/meetings/:id', authMiddleware, async (req, res) => {
     const govStore = await getMeetingGovernanceStore();
     let govChanged = false;
     const rec = govStore.records[id];
-    if (deletedMt) {
-      const delDate = String(deletedMt.start_date_time || '').substring(0, 10);
-      const matchedRule = (govStore.recurringRules || []).find(r =>
-        (rec && rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
-        (r.is_active && String(r.title || '').trim().toLowerCase() === String(deletedMt.title || '').trim().toLowerCase())
+    let deletedCount = 1;
+
+    const matchedRule = deletedMt ? (govStore.recurringRules || []).find(r =>
+      (rec && rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
+      (r.is_active && String(r.title || '').trim().toLowerCase() === String(deletedMt.title || '').trim().toLowerCase())
+    ) : null;
+
+    if (deleteSeries && matchedRule) {
+      // Stop the recurring rule & remove its master Google Calendar event
+      matchedRule.is_active = false;
+      if (matchedRule.google_event_id) {
+        deleteGoogleCalendarEvent(matchedRule.google_event_id).catch(() => {});
+        matchedRule.google_event_id = null;
+        matchedRule.google_html_link = null;
+      }
+      // Also delete all upcoming non-completed occurrences belonging to this series
+      const todayStr = getLocalDateStr();
+      const seriesTitleLower = String(matchedRule.title || deletedMt?.title || '').trim().toLowerCase();
+      const [futureRows] = await pool.query(
+        'SELECT id, title FROM meetings WHERE DATE(start_date_time) >= ?',
+        [todayStr]
       );
-      if (matchedRule && delDate) {
+      for (const fRow of futureRows) {
+        const fRec = govStore.records[fRow.id] || {};
+        const belongs = (fRec.recurring_rule_id && fRec.recurring_rule_id === matchedRule.id) ||
+          (seriesTitleLower && String(fRow.title || '').trim().toLowerCase() === seriesTitleLower);
+        if (!belongs || fRec.status === 'completed') continue;
+        await pool.query('DELETE FROM meeting_user WHERE meeting_id = ?', [fRow.id]);
+        await pool.query('DELETE FROM client_meeting WHERE meeting_id = ?', [fRow.id]);
+        await pool.query('DELETE FROM meetings WHERE id = ?', [fRow.id]);
+        if (fRec.google_event_id) deleteGoogleCalendarEvent(fRec.google_event_id).catch(() => {});
+        delete govStore.records[fRow.id];
+        deletedCount++;
+      }
+      govChanged = true;
+    } else if (deletedMt && matchedRule) {
+      const delDate = String(deletedMt.start_date_time || '').substring(0, 10);
+      if (delDate) {
         matchedRule.excluded_dates = Array.isArray(matchedRule.excluded_dates) ? matchedRule.excluded_dates : [];
         if (!matchedRule.excluded_dates.includes(delDate)) {
           matchedRule.excluded_dates.push(delDate);
@@ -6595,14 +6643,22 @@ app.delete('/api/meetings/:id', authMiddleware, async (req, res) => {
         }
       }
     }
+
     if (rec) {
       const gEventId = rec.google_event_id;
-      if (gEventId) deleteGoogleCalendarEvent(gEventId).catch(() => {});
+      if (gEventId && (!matchedRule || matchedRule.google_event_id !== gEventId)) {
+        deleteGoogleCalendarEvent(gEventId).catch(() => {});
+      }
       delete govStore.records[id];
       govChanged = true;
     }
     if (govChanged) await saveMeetingGovernanceStore(govStore);
-    res.json({ error: false, message: 'Meeting deleted' });
+    res.json({
+      error: false,
+      message: deleteSeries && matchedRule
+        ? `Recurring series stopped & ${deletedCount} upcoming meeting(s) deleted`
+        : 'Meeting deleted'
+    });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
   }

@@ -2005,7 +2005,7 @@ function renderWeeklyMeetingsCalendar() {
               is_projected: true,
               recurring_rule_id: rule.id,
               is_recurring: true,
-              recurring_frequency: freq,
+              recurring_frequency: rule.frequency_label || freq,
               title: rule.title,
               start_date_time: `${dStr} ${stT}:00`,
               end_date_time: `${dStr} ${enT}:00`,
@@ -2110,6 +2110,7 @@ function renderWeeklyMeetingsCalendar() {
             ${!isCancelled ? `<button onclick="openMeetingMomModal(${m.id})" class="flex-1 px-2 py-1.5 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-[10px] font-bold hover:border-emerald-500">📝 MoM</button>` : ''}
             ${!isCompleted && !isCancelled ? `<button onclick="openPostponeMeetingModal(${m.id})" class="px-2 py-1.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10px] font-bold" title="Postpone / Reschedule">⏳</button>` : ''}
             ${!isCompleted && !isCancelled ? `<button onclick="openCancelMeetingModal(${m.id})" class="px-2 py-1.5 rounded-md bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 border border-red-200 dark:border-red-800 text-[10px] font-bold" title="Cancel Meeting">🚫</button>` : ''}
+            <button onclick="deleteMeeting(${m.id})" class="px-2 py-1.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-slate-500 hover:text-red-600 border border-slate-200 dark:border-slate-700 hover:border-red-200 text-[10px] font-bold transition" title="Delete Meeting">🗑</button>
           </div>
         </div>
       `;
@@ -3364,14 +3365,35 @@ window.exportMonthlyMomCSV = function() {
 };
 
 window.deleteMeeting = async function(id) {
-  if (!confirm('Delete this meeting / agenda?')) return;
+  const m = (state.meetings || []).find(x => Number(x.id) === Number(id));
+  let url = `/api/meetings/${id}`;
+  if (m && m.is_recurring) {
+    const delAll = confirm(
+      `Delete recurring meeting "${m.title}"?\n\n` +
+      `Click OK to delete ALL upcoming meetings & stop this recurring series.\n` +
+      `Click Cancel to choose deleting ONLY this single meeting.`
+    );
+    if (delAll) {
+      url = `/api/meetings/${id}?scope=series`;
+    } else {
+      if (!confirm(`Delete ONLY this single occurrence of "${m.title}" (${String(m.start_date_time || '').substring(0, 10)})?`)) return;
+    }
+  } else {
+    if (!confirm(`Permanently delete ${m ? `"${m.title}"` : 'this meeting'}?`)) return;
+  }
   try {
-    await apiFetch(`/api/meetings/${id}`, { method: 'DELETE' });
-    showToast('Meeting removed');
+    const res = await apiFetch(url, { method: 'DELETE' });
+    showToast(res.message || 'Meeting deleted');
+    if (typeof closeMeetingMomModal === 'function') closeMeetingMomModal();
     await loadAllData();
   } catch (err) {
     showToast(err.message, 'error');
   }
+};
+
+window.deleteMeetingFromMom = function() {
+  const id = Number(document.getElementById('mom-meeting-id')?.value);
+  if (id) deleteMeeting(id);
 };
 
 // ============================================================================
