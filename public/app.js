@@ -2418,7 +2418,14 @@ window.updateMeetingNextSlotPreview = function() {
       if (!off.isOff) break;
       const shortLbl = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
       if (!skipped.includes(shortLbl)) skipped.push(shortLbl);
-      dt.setUTCDate(dt.getUTCDate() + 1);
+      if (freq === 'weekdays' && selectedWeekdays.length > 0) {
+        for (let step = 0; step < 8; step++) {
+          dt.setUTCDate(dt.getUTCDate() + 1);
+          if (selectedWeekdays.includes(dt.getUTCDay())) break;
+        }
+      } else {
+        dt.setUTCDate(dt.getUTCDate() + 1);
+      }
       guard++;
     }
     curStr = dt.toISOString().substring(0, 10);
