@@ -535,8 +535,26 @@ function formatMeetingModeTemplate(mode = 'on_location', detail = '') {
   };
 }
 
-function stepRecurringUtcDate(dt, frequency, intervalCount = 1, intervalUnit = null) {
+function normalizeWeekdays(raw) {
+  if (!Array.isArray(raw)) return [];
+  const clean = [...new Set(raw.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))];
+  clean.sort((a, b) => a - b);
+  return clean;
+}
+
+function stepRecurringUtcDate(dt, frequency, intervalCount = 1, intervalUnit = null, weekdays = null) {
   const freq = String(frequency || 'weekly').toLowerCase();
+  if (freq === 'weekdays') {
+    const days = normalizeWeekdays(weekdays);
+    if (days.length > 0) {
+      for (let i = 0; i < 8; i++) {
+        dt.setUTCDate(dt.getUTCDate() + 1);
+        if (days.includes(dt.getUTCDay())) return;
+      }
+    }
+    dt.setUTCDate(dt.getUTCDate() + 7);
+    return;
+  }
   const count = Math.max(1, Math.min(365, Number(intervalCount) || 1));
   const unit = String(intervalUnit || '').toLowerCase();
   if (freq === 'custom') {
@@ -553,8 +571,13 @@ function stepRecurringUtcDate(dt, frequency, intervalCount = 1, intervalUnit = n
   else dt.setUTCDate(dt.getUTCDate() + 7);
 }
 
-function formatRecurringLabel(frequency, intervalCount = 1, intervalUnit = 'weeks') {
+function formatRecurringLabel(frequency, intervalCount = 1, intervalUnit = 'weeks', weekdays = null) {
   const freq = String(frequency || '').toLowerCase();
+  if (freq === 'weekdays') {
+    const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const days = normalizeWeekdays(weekdays);
+    return days.length ? `Every ${days.map(d => names[d]).join(', ')}` : 'Weekly';
+  }
   if (freq === 'custom') {
     const n = Math.max(1, Number(intervalCount) || 1);
     const u = String(intervalUnit || 'weeks').toLowerCase();
@@ -564,9 +587,17 @@ function formatRecurringLabel(frequency, intervalCount = 1, intervalUnit = 'week
   return freq || 'weekly';
 }
 
-function buildGoogleCalendarRRule(frequency, calCfg = null, intervalCount = 1, intervalUnit = null) {
+function buildGoogleCalendarRRule(frequency, calCfg = null, intervalCount = 1, intervalUnit = null, weekdays = null) {
   const freq = String(frequency || '').toLowerCase();
   if (!freq || freq === 'none') return null;
+  if (freq === 'weekdays') {
+    const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    const days = normalizeWeekdays(weekdays);
+    if (days.length > 0) {
+      return [`RRULE:FREQ=WEEKLY;BYDAY=${days.map(d => dayCodes[d]).join(',')}`];
+    }
+    return ['RRULE:FREQ=WEEKLY'];
+  }
   if (freq === 'custom') {
     const n = Math.max(1, Math.min(365, Number(intervalCount) || 1));
     const u = String(intervalUnit || 'weeks').toLowerCase();
@@ -1679,11 +1710,11 @@ function computeNextRecurringSlotDate(rule, calCfg = null) {
   const dt = new Date(String(baseDateStr).substring(0, 10) + 'T12:00:00Z');
   const freq = rule.frequency || 'weekly';
 
-  stepRecurringUtcDate(dt, freq, rule.interval_count, rule.interval_unit);
+  stepRecurringUtcDate(dt, freq, rule.interval_count, rule.interval_unit, rule.weekdays);
 
   let guard = 0;
   while (dt.toISOString().substring(0, 10) < nowStr && guard < 1500) {
-    stepRecurringUtcDate(dt, freq, rule.interval_count, rule.interval_unit);
+    stepRecurringUtcDate(dt, freq, rule.interval_count, rule.interval_unit, rule.weekdays);
     guard++;
   }
   const candidate = dt.toISOString().substring(0, 10);
@@ -1731,7 +1762,7 @@ function projectRecurringMeetingsForRange({
     if (isNaN(dt.getTime())) continue;
 
     const stepDate = (dObj) => {
-      stepRecurringUtcDate(dObj, freq, rule.interval_count, rule.interval_unit);
+      stepRecurringUtcDate(dObj, freq, rule.interval_count, rule.interval_unit, rule.weekdays);
     };
 
     // Fast-forward to effStart
@@ -1739,6 +1770,13 @@ function projectRecurringMeetingsForRange({
     while (dt.toISOString().substring(0, 10) < effStart && safety < 2000) {
       stepDate(dt);
       safety++;
+    }
+    // For 'weekdays', if anchor itself isn't one of the selected weekdays, advance to the first matching weekday
+    if (freq === 'weekdays') {
+      const wdSet = normalizeWeekdays(rule.weekdays);
+      if (wdSet.length > 0 && !wdSet.includes(dt.getUTCDay())) {
+        stepDate(dt);
+      }
     }
 
     const titleKey = String(rule.title || '').trim().toLowerCase();
@@ -1750,17 +1788,17 @@ function projectRecurringMeetingsForRange({
     while (dt.toISOString().substring(0, 10) <= rangeEnd && count < 400) {
       let candDate = dt.toISOString().substring(0, 10);
       const offInfo = respectOffDays ? getOffDayInfo(candDate, calCfg) : { isOff: false };
-      if (offInfo.isOff && freq !== 'daily') {
-        // For custom / weekly / monthly intervals, auto-shift off-day/holiday to next working day
+      // For 'weekdays', skip holidays on that weekday (don't move a "Friday only" meeting onto Saturday/Monday)
+      if (offInfo.isOff && freq !== 'daily' && freq !== 'weekdays') {
         candDate = advanceToWorkingDay(candDate, calCfg);
       }
-      if (candDate <= rangeEnd && !(offInfo.isOff && freq === 'daily') && !excludedSet.has(candDate) && !existingKeys.has(`${candDate}__${titleKey}`) && !emittedForRule.has(candDate)) {
+      if (candDate <= rangeEnd && !(offInfo.isOff && (freq === 'daily' || freq === 'weekdays')) && !excludedSet.has(candDate) && !existingKeys.has(`${candDate}__${titleKey}`) && !emittedForRule.has(candDate)) {
         emittedForRule.add(candDate);
         projected.push({
           id: `rec_${rule.id}_${candDate}`,
           is_projected_recurring: true,
           recurring_rule_id: rule.id,
-          recurring_frequency: formatRecurringLabel(freq, rule.interval_count, rule.interval_unit),
+          recurring_frequency: formatRecurringLabel(freq, rule.interval_count, rule.interval_unit, rule.weekdays),
           title: rule.title,
           workspace_id: rule.workspace_id || 5,
           start_date_time: `${candDate} ${stTime}:00`,
@@ -4948,9 +4986,10 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       meeting_mode = 'on_location', // 'on_location' | 'online' | 'on_call'
       meeting_mode_detail = '',
       is_recurring = false,
-      recurring_frequency = 'weekly', // 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'custom'
+      recurring_frequency = 'weekly', // 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'custom' | 'weekdays'
       recurring_interval = 1,
       recurring_unit = 'weeks', // 'days' | 'weeks' | 'months'
+      recurring_weekdays = [], // e.g. [5] for Friday only, [1,3,5] for Mon/Wed/Fri
       generate_future_weeks = 4, // Auto-populate next N occurrences on the weekly calendar
       agenda_notes = '',
       send_email_notification = true,
@@ -5088,8 +5127,9 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
     const cleanIntervalUnit = ['days', 'weeks', 'months'].includes(String(recurring_unit || '').toLowerCase())
       ? String(recurring_unit).toLowerCase()
       : 'weeks';
+    const cleanWeekdays = normalizeWeekdays(recurring_weekdays);
     const recurringDisplayLabel = is_recurring
-      ? formatRecurringLabel(recurring_frequency || 'weekly', cleanIntervalCount, cleanIntervalUnit)
+      ? formatRecurringLabel(recurring_frequency || 'weekly', cleanIntervalCount, cleanIntervalUnit, cleanWeekdays)
       : null;
 
     govStore.records[meetingId] = {
@@ -5101,6 +5141,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       recurring_frequency: recurringDisplayLabel,
       recurring_interval: cleanIntervalCount,
       recurring_unit: cleanIntervalUnit,
+      recurring_weekdays: cleanWeekdays,
       recurring_rule_id: ruleId,
       status: 'scheduled',
       attendance: initialAttendance,
@@ -5126,11 +5167,20 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
 
     for (let i = 1; i <= futureCount; i++) {
       const dt = new Date(curDateStr + 'T12:00:00Z');
-      stepRecurringUtcDate(dt, recurring_frequency || 'weekly', cleanIntervalCount, cleanIntervalUnit);
+      stepRecurringUtcDate(dt, recurring_frequency || 'weekly', cleanIntervalCount, cleanIntervalUnit, cleanWeekdays);
 
       let nextDateStr = dt.toISOString().substring(0, 10);
       if (skipOffDays) {
-        nextDateStr = advanceToWorkingDay(nextDateStr, calCfg);
+        if (recurring_frequency === 'weekdays') {
+          let wdGuard = 0;
+          while (getOffDayInfo(nextDateStr, calCfg).isOff && wdGuard < 10) {
+            stepRecurringUtcDate(dt, 'weekdays', 1, 'weeks', cleanWeekdays);
+            nextDateStr = dt.toISOString().substring(0, 10);
+            wdGuard++;
+          }
+        } else {
+          nextDateStr = advanceToWorkingDay(nextDateStr, calCfg);
+        }
       }
       curDateStr = nextDateStr;
       lastSeededDate = nextDateStr;
@@ -5188,6 +5238,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         frequency: recurring_frequency || 'weekly',
         interval_count: cleanIntervalCount,
         interval_unit: cleanIntervalUnit,
+        weekdays: cleanWeekdays,
         frequency_label: recurringDisplayLabel,
         start_time,
         end_time,
@@ -5226,7 +5277,7 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
     });
 
     const gcalRecurrence = (is_recurring && recurring_frequency)
-      ? buildGoogleCalendarRRule(recurring_frequency, calCfg, cleanIntervalCount, cleanIntervalUnit)
+      ? buildGoogleCalendarRRule(recurring_frequency, calCfg, cleanIntervalCount, cleanIntervalUnit, cleanWeekdays)
       : null;
 
     syncMeetingToGoogleCalendar({
@@ -5883,7 +5934,7 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
     const editAttEmails = [...editAttRows.map(r => r.email), ...finalGuests.map(g => g.email).filter(Boolean)];
     const isSeriesSync = Boolean(update_recurring_series && matchedRule);
     const editRecurrence = isSeriesSync
-      ? buildGoogleCalendarRRule(matchedRule.frequency, editCalCfg, matchedRule.interval_count, matchedRule.interval_unit)
+      ? buildGoogleCalendarRRule(matchedRule.frequency, editCalCfg, matchedRule.interval_count, matchedRule.interval_unit, matchedRule.weekdays)
       : null;
     const targetGcalEventId = isSeriesSync
       ? (matchedRule.google_event_id || rec.google_event_id || null)
@@ -8595,7 +8646,7 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
         : [[]];
       const guestEmails = (rule.guests || []).map(g => g.email).filter(Boolean);
       const startAnchor = computeNextRecurringSlotDate(rule, calCfg.pause_recurring_meetings ? calCfg : null) || todayStr;
-      const rrule = buildGoogleCalendarRRule(rule.frequency, calCfg, rule.interval_count, rule.interval_unit);
+      const rrule = buildGoogleCalendarRRule(rule.frequency, calCfg, rule.interval_count, rule.interval_unit, rule.weekdays);
       const resSync = await syncMeetingToGoogleCalendar({
         meetingId: `rule_${rule.id}`,
         title: rule.title,

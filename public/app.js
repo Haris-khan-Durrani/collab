@@ -1981,6 +1981,10 @@ function renderWeeklyMeetingsCalendar() {
           else if (freq === 'biweekly') matches = diffDays >= 0 && diffDays % 14 === 0;
           else if (freq === 'monthly') matches = candDt.getUTCDate() === anchorDt.getUTCDate();
           else if (freq === 'yearly') matches = candDt.getUTCDate() === anchorDt.getUTCDate() && candDt.getUTCMonth() === anchorDt.getUTCMonth();
+          else if (freq === 'weekdays') {
+            const wds = Array.isArray(rule.weekdays) ? rule.weekdays.map(Number) : [];
+            matches = diffDays >= 0 && wds.includes(candDt.getUTCDay());
+          }
           else if (freq === 'custom') {
             const n = Math.max(1, Number(rule.interval_count) || 1);
             const u = String(rule.interval_unit || 'weeks').toLowerCase();
@@ -2384,10 +2388,20 @@ window.updateMeetingNextSlotPreview = function() {
 
   const customN = Math.max(1, Math.min(365, Number(document.getElementById('mt-custom-interval')?.value) || 1));
   const customU = document.getElementById('mt-custom-unit')?.value || 'weeks';
+  const selectedWeekdays = Array.from(document.querySelectorAll('input[name="mt_weekdays"]:checked')).map(cb => Number(cb.value));
 
   for (let i = 0; i < 3; i++) {
     const dt = new Date(curStr + 'T12:00:00Z');
-    if (freq === 'custom') {
+    if (freq === 'weekdays') {
+      if (selectedWeekdays.length > 0) {
+        for (let step = 0; step < 8; step++) {
+          dt.setUTCDate(dt.getUTCDate() + 1);
+          if (selectedWeekdays.includes(dt.getUTCDay())) break;
+        }
+      } else {
+        dt.setUTCDate(dt.getUTCDate() + 7);
+      }
+    } else if (freq === 'custom') {
       if (customU === 'days') dt.setUTCDate(dt.getUTCDate() + customN);
       else if (customU === 'months') dt.setUTCMonth(dt.getUTCMonth() + customN);
       else dt.setUTCDate(dt.getUTCDate() + customN * 7);
@@ -2923,6 +2937,51 @@ window.setMeetingRecurrence = function(freq) {
   });
   const customWrap = document.getElementById('mt-custom-interval-wrap');
   if (customWrap) customWrap.classList.toggle('hidden', freq !== 'custom');
+  const wdWrap = document.getElementById('mt-weekdays-wrap');
+  if (wdWrap) {
+    wdWrap.classList.toggle('hidden', freq !== 'weekdays');
+    // If switching to Specific Days and none checked yet, auto-check the current selected date's weekday
+    if (freq === 'weekdays') {
+      const anyChecked = document.querySelectorAll('input[name="mt_weekdays"]:checked').length > 0;
+      if (!anyChecked) {
+        const dVal = document.getElementById('mt-date')?.value;
+        const dow = dVal ? new Date(dVal + 'T12:00:00Z').getUTCDay() : 5;
+        const cb = document.querySelector(`input[name="mt_weekdays"][value="${dow}"]`);
+        if (cb) cb.checked = true;
+      }
+      onMeetingWeekdayToggle(false);
+    }
+  }
+  if (typeof updateMeetingNextSlotPreview === 'function') updateMeetingNextSlotPreview();
+};
+
+window.onMeetingWeekdayToggle = function(syncDate = true) {
+  const checkedVals = [];
+  document.querySelectorAll('input[name="mt_weekdays"]').forEach(cb => {
+    const span = cb.nextElementSibling;
+    if (cb.checked) {
+      checkedVals.push(Number(cb.value));
+      if (span) span.className = 'inline-block px-2.5 py-1 rounded-md border border-blue-600 bg-blue-600 text-white font-bold text-[11px] shadow-xs transition';
+    } else {
+      if (span) span.className = 'inline-block px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-[11px] transition';
+    }
+  });
+  // Auto-align the first meeting date to the nearest upcoming selected weekday so "Only on Friday" starts on Friday!
+  if (syncDate && checkedVals.length > 0 && !document.getElementById('mt-edit-id')?.value) {
+    const dateEl = document.getElementById('mt-date');
+    if (dateEl && dateEl.value) {
+      const cur = new Date(dateEl.value + 'T12:00:00Z');
+      if (!checkedVals.includes(cur.getUTCDay())) {
+        for (let i = 1; i <= 7; i++) {
+          cur.setUTCDate(cur.getUTCDate() + 1);
+          if (checkedVals.includes(cur.getUTCDay())) {
+            dateEl.value = cur.toISOString().substring(0, 10);
+            break;
+          }
+        }
+      }
+    }
+  }
   if (typeof updateMeetingNextSlotPreview === 'function') updateMeetingNextSlotPreview();
 };
 
@@ -8217,6 +8276,7 @@ function bindEvents() {
       recurring_frequency: recFreq !== 'none' ? recFreq : null,
       recurring_interval: recFreq === 'custom' ? Math.max(1, Number(document.getElementById('mt-custom-interval')?.value) || 1) : 1,
       recurring_unit: recFreq === 'custom' ? (document.getElementById('mt-custom-unit')?.value || 'weeks') : 'weeks',
+      recurring_weekdays: recFreq === 'weekdays' ? Array.from(document.querySelectorAll('input[name="mt_weekdays"]:checked')).map(cb => Number(cb.value)) : [],
       agenda_notes: document.getElementById('mt-agenda-notes').value || '',
       send_email_notification: document.getElementById('mt-send-email').checked,
       notify_mode,
