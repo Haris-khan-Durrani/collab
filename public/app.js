@@ -2912,15 +2912,15 @@ window.setMeetingScope = function(scope) {
   const label = document.getElementById('mt-attendees-label');
 
   if (scope === 'individual') {
-    indBtn.className = 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 bg-purple-600 text-white border-purple-600 shadow-xs transition';
-    teamBtn.className = 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400 transition';
-    if (label) label.textContent = 'Select Individual Team Member for 1-on-1 Session';
+    indBtn.className = 'px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 bg-purple-600 text-white border-purple-600 shadow-xs transition whitespace-nowrap';
+    teamBtn.className = 'px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 bg-transparent text-slate-600 dark:text-slate-300 border-transparent hover:bg-white dark:hover:bg-slate-800 transition whitespace-nowrap';
+    if (label) label.textContent = '1-on-1 Attendee';
     const firstOtherUser = state.meta.users.find(u => Number(u.id) !== Number(state.user?.id)) || state.meta.users[0];
     renderAvatarChipCheckboxes('mt-users-checkboxes', 'mt_user_ids', firstOtherUser ? [Number(firstOtherUser.id)] : []);
   } else {
-    teamBtn.className = 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-600 text-white border-emerald-600 shadow-xs transition';
-    indBtn.className = 'px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400 transition';
-    if (label) label.textContent = 'Invite Team Members (Tap to Select / Deselect)';
+    teamBtn.className = 'px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 bg-emerald-600 text-white border-emerald-600 shadow-xs transition whitespace-nowrap';
+    indBtn.className = 'px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 bg-transparent text-slate-600 dark:text-slate-300 border-transparent hover:bg-white dark:hover:bg-slate-800 transition whitespace-nowrap';
+    if (label) label.textContent = 'Attendees';
     renderAvatarChipCheckboxes('mt-users-checkboxes', 'mt_user_ids', state.meta.users.map(u => Number(u.id)));
   }
 };
@@ -2929,10 +2929,10 @@ window.setMeetingRecurrence = function(freq) {
   document.getElementById('mt-recurring-freq').value = freq;
   document.querySelectorAll('.mt-rec-pill').forEach(btn => {
     const active = btn.dataset.freq === freq;
-    btn.className = `mt-rec-pill px-2.5 py-2 rounded-lg border text-[11px] transition ${
+    btn.className = `mt-rec-pill px-1.5 py-1.5 rounded-lg border text-[11px] whitespace-nowrap text-center transition ${
       active
         ? 'font-bold bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600 shadow-xs'
-        : 'font-semibold bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+        : 'font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
     }`;
   });
   const customWrap = document.getElementById('mt-custom-interval-wrap');
