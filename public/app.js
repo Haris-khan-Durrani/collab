@@ -2023,12 +2023,16 @@ function renderWeeklyMeetingsCalendar() {
       const en = formatTime12h(String(m.end_date_time).substring(11, 16));
       const hasMom = Boolean((m.mom_highlights || '').trim() || (m.mom_discussion || '').trim() && m.meeting_status === 'completed');
       const isCompleted = m.meeting_status === 'completed';
+      const isCancelled = m.meeting_status === 'cancelled';
       const isPostponed = m.meeting_status === 'postponed' || Number(m.postponed_count) > 0;
       const isUpcoming = dStr > todayStr;
 
       let cls = 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800';
       let badge = '<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold">TODAY</span>';
-      if (isCompleted) {
+      if (isCancelled) {
+        cls = 'bg-red-50/70 dark:bg-red-950/25 border-red-200 dark:border-red-900 opacity-80';
+        badge = '<span class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-bold">🚫 CANCELLED</span>';
+      } else if (isCompleted) {
         cls = 'bg-blue-50 dark:bg-blue-950/30 border-blue-300 dark:border-blue-800';
         badge = '<span class="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-bold">✓ DONE</span>';
       } else if (isPostponed) {
@@ -2090,16 +2094,18 @@ function renderWeeklyMeetingsCalendar() {
             <span class="font-mono text-[11px] font-bold ${isUpcoming && !isPostponed ? 'text-slate-500' : 'text-slate-800 dark:text-slate-100'}">${st} – ${en}</span>
             ${badge}
           </div>
-          <button onclick="openMeetingMomModal(${m.id})" class="block text-left text-xs font-bold leading-snug ${isUpcoming && !isPostponed ? 'text-slate-600 dark:text-slate-300' : 'text-slate-900 dark:text-white'} hover:text-emerald-600">
+          <button onclick="openMeetingMomModal(${m.id})" class="block text-left text-xs font-bold leading-snug ${isCancelled ? 'line-through text-red-700 dark:text-red-300' : (isUpcoming && !isPostponed ? 'text-slate-600 dark:text-slate-300' : 'text-slate-900 dark:text-white')} hover:text-emerald-600">
             ${m.title}
           </button>
+          ${isCancelled && m.cancelled_reason ? `<div class="text-[10px] text-red-600 dark:text-red-400 italic">Reason: ${escapeHtml(m.cancelled_reason)}</div>` : ''}
           ${formatMeetingModeBadge(m.meeting_mode, m.meeting_mode_detail)}
           ${m.is_recurring ? `<div class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">🔁 ${m.recurring_frequency}</div>` : ''}
           ${attLine}
           ${reminderNote}
           <div class="flex gap-1 pt-1">
-            <button onclick="openMeetingMomModal(${m.id})" class="flex-1 px-2 py-1.5 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-[10px] font-bold hover:border-emerald-500">📝 Attendance</button>
-            ${!isCompleted ? `<button onclick="openPostponeMeetingModal(${m.id})" class="px-2 py-1.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10px] font-bold">⏳ Postpone</button>` : ''}
+            ${!isCancelled ? `<button onclick="openMeetingMomModal(${m.id})" class="flex-1 px-2 py-1.5 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-[10px] font-bold hover:border-emerald-500">📝 MoM</button>` : ''}
+            ${!isCompleted && !isCancelled ? `<button onclick="openPostponeMeetingModal(${m.id})" class="px-2 py-1.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10px] font-bold" title="Postpone / Reschedule">⏳</button>` : ''}
+            ${!isCompleted && !isCancelled ? `<button onclick="openCancelMeetingModal(${m.id})" class="px-2 py-1.5 rounded-md bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 border border-red-200 dark:border-red-800 text-[10px] font-bold" title="Cancel Meeting">🚫</button>` : ''}
           </div>
         </div>
       `;
@@ -2155,6 +2161,24 @@ window.openPostponeModalFromMom = function() {
   const id = Number(document.getElementById('mom-meeting-id').value);
   closeMeetingMomModal();
   openPostponeMeetingModal(id);
+};
+
+window.openCancelMeetingModal = function(meetingId) {
+  const m = (state.meetings || []).find(x => Number(x.id) === Number(meetingId));
+  if (!m) return;
+  document.getElementById('cancel-meeting-id').value = m.id;
+  document.getElementById('cancel-meeting-title').textContent = m.title || 'Meeting';
+  const dStr = String(m.start_date_time || '').substring(0, 10);
+  const st = formatTime12h(String(m.start_date_time || '').substring(11, 16));
+  const en = formatTime12h(String(m.end_date_time || '').substring(11, 16));
+  document.getElementById('cancel-meeting-slot').textContent = `${dStr} • ${st} – ${en}`;
+  document.getElementById('cancel-meeting-reason').value = '';
+  document.getElementById('cancel-meeting-send-email').checked = true;
+  document.getElementById('meeting-cancel-modal')?.classList.remove('hidden');
+};
+
+window.closeCancelMeetingModal = function() {
+  document.getElementById('meeting-cancel-modal')?.classList.add('hidden');
 };
 
 window.openEditMeetingFromMom = function() {
@@ -2325,6 +2349,22 @@ window.updateMeetingNextSlotPreview = function() {
       warnEl.classList.remove('hidden');
     } else {
       warnEl.classList.add('hidden');
+    }
+  }
+
+  // If user changed date/time while editing a meeting, auto-select "All attendees" so reschedules aren't silently missed
+  const editIdElCur = document.getElementById('mt-edit-id');
+  if (editIdElCur && editIdElCur.value && state.editingMeetingOrig && Number(state.editingMeetingOrig.id) === Number(editIdElCur.value)) {
+    const curD = document.getElementById('mt-date')?.value || '';
+    const curS = document.getElementById('mt-start-time')?.value || '';
+    const curE = document.getElementById('mt-end-time')?.value || '';
+    const origD = state.editingMeetingOrig.date || '';
+    if ((origD && curD !== origD) || curS !== state.editingMeetingOrig.start_time || curE !== state.editingMeetingOrig.end_time) {
+      const allRadio = document.querySelector('input[name="mt_edit_notify_mode"][value="all"]');
+      const silentRadio = document.querySelector('input[name="mt_edit_notify_mode"][value="none"]');
+      if (allRadio && silentRadio && silentRadio.checked) {
+        allRadio.checked = true;
+      }
     }
   }
 
@@ -2530,29 +2570,32 @@ function renderMeetingsTable() {
           <div class="flex flex-wrap gap-1">${participantBadges || '<span class="text-slate-400">No participants</span>'}</div>
         </td>
         <td class="py-3.5 px-3">
-          ${attSum.marked > 0
-            ? `<button onclick="openMeetingMomModal(${m.id})" class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 font-bold text-[11px]">
-                 ✓ ${attendedCount} / ${attSum.total} Attended
-               </button>`
-            : `<button onclick="openMeetingMomModal(${m.id})" class="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 font-semibold text-[11px] hover:bg-amber-100">
-                 ⏳ Mark Attendance (${attSum.total})
-               </button>`}
+          ${m.meeting_status === 'cancelled'
+            ? `<span class="px-2.5 py-1 rounded-lg bg-red-100 text-red-700 border border-red-200 font-bold text-[11px]">🚫 Cancelled</span>`
+            : (attSum.marked > 0
+                ? `<button onclick="openMeetingMomModal(${m.id})" class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 font-bold text-[11px]">
+                     ✓ ${attendedCount} / ${attSum.total} Attended
+                   </button>`
+                : `<button onclick="openMeetingMomModal(${m.id})" class="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 font-semibold text-[11px] hover:bg-amber-100">
+                     ⏳ Mark Attendance (${attSum.total})
+                   </button>`)}
         </td>
         <td class="py-3.5 px-3 max-w-xs">
-          ${hasMom
-            ? `<div onclick="openMeetingMomModal(${m.id})" class="cursor-pointer p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-blue-400">
-                 <div class="text-[10px] font-bold text-emerald-600 uppercase mb-0.5">✓ MoM Recorded</div>
-                 <p class="text-[11px] text-slate-700 dark:text-slate-300 truncate">${m.mom_highlights || m.mom_discussion || m.mom_decisions}</p>
-               </div>`
-            : `<button onclick="openMeetingMomModal(${m.id})" class="text-blue-600 hover:underline font-semibold text-xs">
-                 + Record Minutes (MoM)
-               </button>`}
+          ${m.meeting_status === 'cancelled'
+            ? `<div class="text-[11px] text-red-600 italic">${m.cancelled_reason ? escapeHtml(m.cancelled_reason) : 'Cancelled meeting'}</div>`
+            : (hasMom
+                ? `<div onclick="openMeetingMomModal(${m.id})" class="cursor-pointer p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-blue-400">
+                     <div class="text-[10px] font-bold text-emerald-600 uppercase mb-0.5">✓ MoM Recorded</div>
+                     <p class="text-[11px] text-slate-700 dark:text-slate-300 truncate">${m.mom_highlights || m.mom_discussion || m.mom_decisions}</p>
+                   </div>`
+                : `<button onclick="openMeetingMomModal(${m.id})" class="text-blue-600 hover:underline font-semibold text-xs">
+                     + Record Minutes (MoM)
+                   </button>`)}
         </td>
         <td class="py-3.5 px-4 text-right space-x-1 whitespace-nowrap">
-          <button onclick="openMeetingMomModal(${m.id})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-xs">
-            📝 Attendance & MoM
-          </button>
-          ${m.meeting_status !== 'completed' ? `<button onclick="openPostponeMeetingModal(${m.id})" class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold">⏳ Postpone</button>` : ''}
+          ${m.meeting_status !== 'cancelled' ? `<button onclick="openMeetingMomModal(${m.id})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-xs">📝 Attendance & MoM</button>` : ''}
+          ${m.meeting_status !== 'completed' && m.meeting_status !== 'cancelled' ? `<button onclick="openPostponeMeetingModal(${m.id})" class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold">⏳ Postpone</button>` : ''}
+          ${m.meeting_status !== 'completed' && m.meeting_status !== 'cancelled' ? `<button onclick="openCancelMeetingModal(${m.id})" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-xs font-semibold">🚫 Cancel</button>` : ''}
           <button onclick="deleteMeeting(${m.id})" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 border border-red-200 text-xs">
             Del
           </button>
@@ -2589,6 +2632,7 @@ window.openMeetingModal = function(preselectedScope = 'team', editMeetingId = nu
     state.editingMeetingOrig = {
       id: m.id,
       title: m.title || '',
+      date: String(m.start_date_time || '').substring(0, 10) || '',
       start_time: String(m.start_date_time || '').substring(11, 16) || '10:00',
       end_time: String(m.end_date_time || '').substring(11, 16) || '11:00',
       isSeries: hasMatchingRule
@@ -5282,6 +5326,7 @@ window.switchTab = function(tabName) {
     overview: 'Executive Summary & Today\'s Schedule',
     projects: 'Projects Management',
     tasks: 'Tasks & Time-Slot Execution',
+    checklists: 'Daily Mandatory Checklists',
     meetings: 'Meetings & Agendas',
     'hr-calendar': 'User Calendar & Availability (HR)',
     team: 'Team Members & Workload',
@@ -5299,9 +5344,365 @@ window.switchTab = function(tabName) {
     setMeetingsTabMode(state.meetingsTabMode || 'calendar');
   } else if (tabName === 'hr-calendar') {
     initHrUserCalendar();
+  } else if (tabName === 'checklists') {
+    initDailyChecklistsTab();
   } else if (tabName === 'team') {
     setTeamTabMode(workloadReportState.tabMode || 'workload');
   }
+};
+
+// ============================================================================
+// TAB 3B: DAILY MANDATORY CHECKLISTS & MONTHLY / YEARLY KPI SCORECARD
+// ============================================================================
+const checklistState = {
+  subtab: 'my', // 'my' | 'team' | 'kpi'
+  kpiPeriod: 'monthly', // 'monthly' | 'yearly'
+  lastData: null,
+  lastKpi: null
+};
+
+window.initDailyChecklistsTab = function() {
+  const uae = typeof getUaeNow === 'function' ? getUaeNow() : { dateStr: localDateStr(new Date()) };
+  const dateEl = document.getElementById('cl-date-input');
+  if (dateEl && !dateEl.value) dateEl.value = uae.dateStr;
+
+  const kpiMonth = document.getElementById('cl-kpi-month');
+  if (kpiMonth && !kpiMonth.value) kpiMonth.value = uae.dateStr.substring(0, 7);
+  const kpiYear = document.getElementById('cl-kpi-year');
+  if (kpiYear && !kpiYear.value) kpiYear.value = uae.dateStr.substring(0, 4);
+
+  const isAdmin = Boolean(state.user?.isAdminOrHasAllDataAccess || state.user?.isStrictAdmin);
+  document.getElementById('cl-subtab-team')?.classList.toggle('hidden', !isAdmin);
+  document.getElementById('btn-cl-add-item')?.classList.toggle('hidden', !isAdmin);
+
+  const userSel = document.getElementById('cl-user-select');
+  if (userSel) {
+    if (isAdmin) {
+      const curVal = userSel.value || String(state.user?.id || '');
+      userSel.innerHTML = (state.meta?.users || []).map(u =>
+        `<option value="${u.id}">${escapeHtml(`${u.first_name || ''} ${u.last_name || ''}`.trim())}</option>`
+      ).join('');
+      if (curVal) userSel.value = curVal;
+      userSel.classList.remove('hidden');
+    } else {
+      userSel.classList.add('hidden');
+    }
+  }
+
+  setChecklistSubtab(checklistState.subtab || (isAdmin ? 'team' : 'my'));
+};
+
+window.setChecklistSubtab = function(tab) {
+  const valid = ['my', 'team', 'kpi'];
+  const target = valid.includes(tab) ? tab : 'my';
+  checklistState.subtab = target;
+
+  ['my', 'team', 'kpi'].forEach(k => {
+    document.getElementById(`cl-view-${k}`)?.classList.toggle('hidden', k !== target);
+    const btn = document.getElementById(`cl-subtab-${k}`);
+    if (btn) {
+      btn.className = k === target
+        ? 'px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+        : 'px-2.5 py-1 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900';
+      if (k === 'team' && !(state.user?.isAdminOrHasAllDataAccess || state.user?.isStrictAdmin)) {
+        btn.classList.add('hidden');
+      }
+    }
+  });
+
+  if (target === 'kpi') {
+    loadChecklistKpi();
+  } else {
+    loadDailyChecklists();
+  }
+};
+
+window.loadDailyChecklists = async function() {
+  const dateEl = document.getElementById('cl-date-input');
+  const dateStr = dateEl?.value || (typeof getUaeNow === 'function' ? getUaeNow().dateStr : localDateStr(new Date()));
+  const userSel = document.getElementById('cl-user-select');
+  const uid = (state.user?.isAdminOrHasAllDataAccess || state.user?.isStrictAdmin) && userSel?.value
+    ? userSel.value
+    : String(state.user?.id || '');
+
+  try {
+    const res = await apiFetch(`/api/checklists?date=${encodeURIComponent(dateStr)}&user_id=${encodeURIComponent(uid)}`);
+    checklistState.lastData = res;
+
+    // Off-day banner
+    const offEl = document.getElementById('cl-offday-banner');
+    if (offEl) {
+      if (res.offDay && res.offDay.isOff) {
+        offEl.textContent = `🏖 ${dateStr} is marked as ${res.offDay.label}. Mandatory daily checklists are paused for KPI on off-days/holidays.`;
+        offEl.classList.remove('hidden');
+      } else {
+        offEl.classList.add('hidden');
+      }
+    }
+
+    // View 1: Compact 1-Row-Per-Item Checklist
+    const items = res.items || [];
+    const doneCount = items.filter(i => i.checked).length;
+    const totalCount = items.length;
+    const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+    const pill = document.getElementById('cl-header-pill');
+    if (pill) pill.textContent = `${doneCount} / ${totalCount} Done`;
+    const ownerEl = document.getElementById('cl-owner-name');
+    if (ownerEl) ownerEl.textContent = `${res.selectedUser?.name || 'My'} — Daily Checklist`;
+    const bar = document.getElementById('cl-progress-bar');
+    if (bar) bar.style.width = `${pct}%`;
+    const pctEl = document.getElementById('cl-progress-pct');
+    if (pctEl) pctEl.textContent = `${pct}%`;
+
+    const listEl = document.getElementById('cl-items-list');
+    if (listEl) {
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">No daily checklist items assigned to <strong>${escapeHtml(res.selectedUser?.name || 'this user')}</strong> yet.${res.isAdminView ? ' Click <strong>+ Add Item</strong> above to create one.' : ''}</div>`;
+      } else {
+        listEl.innerHTML = items.map(it => {
+          const targetBadge = it.target_time ? `<span class="ml-1.5 text-slate-400 font-normal">(${formatTime12h(it.target_time)})</span>` : '';
+          const timeBadge = it.checked
+            ? `<span class="font-bold ${it.is_late ? 'text-amber-600' : 'text-emerald-600'}">✓ ${formatTime12h(it.checked_at)}${it.is_late ? ' • Late' : ''}</span>`
+            : `<button type="button" onclick="toggleChecklistItem('${it.id}', true)" class="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Mark Done</button>`;
+          return `
+            <div class="px-4 py-2.5 flex flex-wrap md:flex-nowrap items-center gap-3 text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/30">
+              <label class="flex items-center gap-2.5 min-w-[230px] flex-1 cursor-pointer">
+                <input type="checkbox" ${it.checked ? 'checked' : ''} onchange="toggleChecklistItem('${it.id}', this.checked)"
+                  class="w-4 h-4 rounded text-emerald-600 cursor-pointer shrink-0" />
+                <div class="min-w-0">
+                  <span class="font-semibold text-slate-900 dark:text-white ${it.checked ? 'line-through opacity-60' : ''}">${escapeHtml(it.title)}</span>
+                  ${targetBadge}
+                </div>
+              </label>
+              <input id="cl-remark-${it.id}" type="text" value="${escapeHtml(it.comment || '')}"
+                onblur="saveChecklistRemark('${it.id}')"
+                placeholder="Add short remark / proof note..."
+                class="w-full md:w-64 px-2.5 py-1 rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs text-slate-800 dark:text-white" />
+              <div class="shrink-0 flex items-center justify-end gap-2 w-36">
+                ${timeBadge}
+                ${res.isAdminView ? `<button type="button" onclick="deleteChecklistItem('${it.id}')" title="Remove item" class="text-slate-400 hover:text-red-600 font-bold">✕</button>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    // View 2: Compact Team Board (Admin)
+    const board = res.teamBoard || [];
+    const sumEl = document.getElementById('cl-team-summary');
+    if (sumEl) {
+      const fullDone = board.filter(u => u.pct === 100).length;
+      const inProg = board.filter(u => u.pct > 0 && u.pct < 100).length;
+      const notStart = board.filter(u => u.pct === 0).length;
+      sumEl.innerHTML = `
+        <span><strong>${board.length}</strong> Staff</span>
+        <span class="text-emerald-600"><strong>${fullDone}</strong> Complete</span>
+        <span class="text-amber-600"><strong>${inProg}</strong> In Progress</span>
+        <span class="text-red-600"><strong>${notStart}</strong> Not Started</span>
+      `;
+    }
+    const tbody = document.getElementById('cl-team-tbody');
+    if (tbody) {
+      if (board.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">No daily checklists created yet. Click <strong>+ Add Item</strong> to assign daily SOPs to any employee.</td></tr>`;
+      } else {
+        tbody.innerHTML = board.map(u => {
+          const barCls = u.pct === 100 ? 'bg-emerald-500' : (u.pct > 0 ? 'bg-amber-500' : 'bg-red-500');
+          const txtCls = u.pct === 100 ? 'text-emerald-600' : (u.pct > 0 ? 'text-amber-600' : 'text-red-600');
+          const statusLbl = u.pct === 100 ? 'Complete' : (u.pct > 0 ? 'Pending' : 'Not Started');
+          return `
+            <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+              <td class="py-2.5 px-3">
+                <div class="font-bold text-slate-900 dark:text-white">${escapeHtml(u.name)}</div>
+                <div class="text-[10px] text-slate-400">${escapeHtml(u.role)}</div>
+              </td>
+              <td class="py-2.5 px-3">
+                <div class="flex items-center gap-2">
+                  <div class="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <div class="h-full rounded-full ${barCls}" style="width:${u.pct}%"></div>
+                  </div>
+                  <span class="font-bold">${u.done}/${u.total}</span>
+                </div>
+              </td>
+              <td class="py-2.5 px-3 font-bold ${txtCls}">${statusLbl}</td>
+              <td class="py-2.5 px-3 font-mono">${u.last_check ? formatTime12h(u.last_check) : '—'}</td>
+              <td class="py-2.5 px-3 text-slate-500 max-w-[240px] truncate">${escapeHtml(u.latest_comment || '—')}</td>
+              <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
+                <button type="button" onclick="inspectUserChecklist(${u.user_id})" class="text-blue-600 hover:underline font-semibold">View</button>
+                ${u.pct < 100 ? `<button type="button" onclick="remindChecklistPending(${u.user_id})" title="Send Email + WhatsApp reminder" class="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold">🔔</button>` : ''}
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.inspectUserChecklist = function(userId) {
+  const sel = document.getElementById('cl-user-select');
+  if (sel) sel.value = String(userId);
+  setChecklistSubtab('my');
+};
+
+window.toggleChecklistItem = async function(itemId, checked) {
+  const dateStr = document.getElementById('cl-date-input')?.value || '';
+  const comment = document.getElementById(`cl-remark-${itemId}`)?.value.trim() || '';
+  try {
+    const res = await apiFetch('/api/checklists/check', {
+      method: 'POST',
+      body: JSON.stringify({ item_id: itemId, date: dateStr, checked: Boolean(checked), comment })
+    });
+    showToast(res.message || 'Updated');
+    await loadDailyChecklists();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.saveChecklistRemark = async function(itemId) {
+  const dateStr = document.getElementById('cl-date-input')?.value || '';
+  const comment = document.getElementById(`cl-remark-${itemId}`)?.value.trim() || '';
+  const item = (checklistState.lastData?.items || []).find(i => i.id === itemId);
+  if (!item || (item.comment || '') === comment) return;
+  try {
+    await apiFetch('/api/checklists/check', {
+      method: 'POST',
+      body: JSON.stringify({ item_id: itemId, date: dateStr, checked: item.checked, comment })
+    });
+    item.comment = comment;
+    showToast('Remark saved');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.openChecklistItemModal = function() {
+  const sel = document.getElementById('cl-new-user');
+  if (sel) {
+    const curSelected = document.getElementById('cl-user-select')?.value || '';
+    sel.innerHTML = (state.meta?.users || []).map(u =>
+      `<option value="${u.id}">${escapeHtml(`${u.first_name || ''} ${u.last_name || ''}`.trim())}</option>`
+    ).join('');
+    if (curSelected) sel.value = curSelected;
+  }
+  const tEl = document.getElementById('cl-new-title');
+  if (tEl) tEl.value = '';
+  const tmEl = document.getElementById('cl-new-time');
+  if (tmEl) tmEl.value = '';
+  document.getElementById('checklist-item-modal')?.classList.remove('hidden');
+};
+
+window.closeChecklistItemModal = function() {
+  document.getElementById('checklist-item-modal')?.classList.add('hidden');
+};
+
+window.deleteChecklistItem = async function(itemId) {
+  if (!confirm('Remove this daily checklist item?')) return;
+  try {
+    await apiFetch(`/api/checklists/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+    showToast('Checklist item removed');
+    await loadDailyChecklists();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.remindChecklistPending = async function(userId = null) {
+  const dateStr = document.getElementById('cl-date-input')?.value || '';
+  try {
+    const res = await apiFetch('/api/checklists/remind', {
+      method: 'POST',
+      body: JSON.stringify({ date: dateStr, user_id: userId })
+    });
+    showToast(res.message || 'Reminder sent!');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.setChecklistKpiPeriod = function(period) {
+  checklistState.kpiPeriod = period === 'yearly' ? 'yearly' : 'monthly';
+  document.getElementById('cl-kpi-month')?.classList.toggle('hidden', checklistState.kpiPeriod !== 'monthly');
+  document.getElementById('cl-kpi-year')?.classList.toggle('hidden', checklistState.kpiPeriod !== 'yearly');
+  const mBtn = document.getElementById('cl-kpi-btn-monthly');
+  const yBtn = document.getElementById('cl-kpi-btn-yearly');
+  if (mBtn) mBtn.className = checklistState.kpiPeriod === 'monthly' ? 'px-2.5 py-0.5 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs' : 'px-2.5 py-0.5 rounded text-slate-600 dark:text-slate-400';
+  if (yBtn) yBtn.className = checklistState.kpiPeriod === 'yearly' ? 'px-2.5 py-0.5 rounded bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs' : 'px-2.5 py-0.5 rounded text-slate-600 dark:text-slate-400';
+  loadChecklistKpi();
+};
+
+window.loadChecklistKpi = async function() {
+  const period = checklistState.kpiPeriod || 'monthly';
+  const month = document.getElementById('cl-kpi-month')?.value || '';
+  const year = document.getElementById('cl-kpi-year')?.value || '';
+  try {
+    const res = await apiFetch(`/api/checklists/kpi?period=${period}&month=${encodeURIComponent(month)}&year=${encodeURIComponent(year)}`);
+    checklistState.lastKpi = res;
+    const rows = res.scorecard || [];
+    const tbody = document.getElementById('cl-kpi-tbody');
+    if (!tbody) return;
+    if (rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="py-6 text-center text-slate-400">No checklist KPI data available for this period yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows.map(r => {
+      const rateCls = r.completion_rate >= 85 ? 'text-emerald-600' : (r.completion_rate >= 65 ? 'text-amber-600' : 'text-red-600');
+      const gradeCls = r.grade.startsWith('A') ? 'bg-emerald-100 text-emerald-800' : (r.grade === 'B' ? 'bg-blue-100 text-blue-800' : (r.grade === 'C' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'));
+      return `
+        <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+          <td class="py-2.5 px-3">
+            <div class="font-bold text-slate-900 dark:text-white">${escapeHtml(r.name)}</div>
+            <div class="text-[10px] text-slate-400">${escapeHtml(r.role)}</div>
+          </td>
+          <td class="py-2.5 px-2 text-center font-semibold">${r.daily_items_count}</td>
+          <td class="py-2.5 px-2 text-center">${r.working_days}</td>
+          <td class="py-2.5 px-3 text-center font-bold ${rateCls}">${r.completion_rate}% <span class="font-normal text-[10px] text-slate-400">(${r.completed_items}/${r.expected_items})</span></td>
+          <td class="py-2.5 px-3 text-center font-semibold">${r.on_time_rate}%</td>
+          <td class="py-2.5 px-2 text-center font-bold text-emerald-600">${r.perfect_days}</td>
+          <td class="py-2.5 px-2 text-center font-bold ${r.missed_items > 0 ? 'text-red-600' : 'text-slate-400'}">${r.missed_items}</td>
+          <td class="py-2.5 px-3 text-right"><span class="px-2 py-0.5 rounded font-bold text-[11px] ${gradeCls}">${r.grade}</span></td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.exportChecklistKpiCsv = function() {
+  const data = checklistState.lastKpi;
+  if (!data || !data.scorecard || !data.scorecard.length) {
+    return showToast('No KPI data to export.', 'error');
+  }
+  const header = ['Employee', 'Role', 'Daily Items', 'Working Days', 'Completed', 'Expected', 'Completion %', 'On-Time %', 'Perfect Days', 'Missed', 'Grade'];
+  const lines = [header.join(',')];
+  data.scorecard.forEach(r => {
+    lines.push([
+      `"${String(r.name).replace(/"/g, '""')}"`,
+      `"${String(r.role).replace(/"/g, '""')}"`,
+      r.daily_items_count,
+      r.working_days,
+      r.completed_items,
+      r.expected_items,
+      `${r.completion_rate}%`,
+      `${r.on_time_rate}%`,
+      r.perfect_days,
+      r.missed_items,
+      r.grade
+    ].join(','));
+  });
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `daily-checklist-kpi-${data.period === 'yearly' ? data.year : data.month}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 };
 
 // ============================================================================
@@ -7858,6 +8259,26 @@ function bindEvents() {
       showToast(res.message);
       closePostponeMeetingModal();
       await loadAllData();
+      await loadNotifications();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Cancel Meeting Form
+  document.getElementById('meeting-cancel-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = Number(document.getElementById('cancel-meeting-id')?.value);
+    const payload = {
+      reason: document.getElementById('cancel-meeting-reason')?.value.trim() || '',
+      send_email_notification: Boolean(document.getElementById('cancel-meeting-send-email')?.checked)
+    };
+    try {
+      const res = await apiFetch(`/api/meetings/${id}/cancel`, { method: 'PUT', body: JSON.stringify(payload) });
+      showToast(res.message || 'Meeting cancelled');
+      closeCancelMeetingModal();
+      await loadAllData();
+      await loadNotifications();
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -8234,6 +8655,30 @@ function bindEvents() {
       if (res.meetingDefaults) state.meetingDefaults = res.meetingDefaults;
       showToast(res.message || 'Meeting defaults saved!');
       await loadEmailSettings();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Daily Checklist Item Create Form
+  document.getElementById('checklist-item-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      user_id: Number(document.getElementById('cl-new-user')?.value),
+      title: document.getElementById('cl-new-title')?.value.trim(),
+      target_time: document.getElementById('cl-new-time')?.value || '',
+      is_mandatory: Boolean(document.getElementById('cl-new-mandatory')?.checked)
+    };
+    try {
+      const res = await apiFetch('/api/checklists/items', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      showToast(res.message || 'Checklist item added!');
+      closeChecklistItemModal();
+      const sel = document.getElementById('cl-user-select');
+      if (sel && payload.user_id) sel.value = String(payload.user_id);
+      await loadDailyChecklists();
     } catch (err) {
       showToast(err.message, 'error');
     }

@@ -1501,7 +1501,9 @@ async function notifyUsersAndSendEmail({
             }
             const branding = await getEmailBranding();
             const badgeMap = {
-              meeting: action === 'postponed' ? 'MEETING RESCHEDULED' : (action === 'reminder' ? 'MEETING REMINDER' : 'MEETING INVITATION'),
+              meeting: action === 'cancelled'
+                ? 'MEETING CANCELLED'
+                : (action === 'postponed' ? 'MEETING RESCHEDULED' : (action === 'reminder' ? 'MEETING REMINDER' : 'MEETING INVITATION')),
               task: action === 'reminder' ? 'TASK REMINDER' : (action === 'mention' ? 'MENTION' : 'TASK UPDATE'),
               project: 'PROJECT UPDATE'
             };
@@ -2261,7 +2263,7 @@ async function runAutomatedCronJobs(isManual = false) {
 
             const extRemLog = await getExternalReminderLog();
             let extRemChanged = false;
-            const nowMinsUae = nowHour * 60 + Number(getLocalDateTimeStr().substring(14, 16) || 0);
+            const nowMinsUae = uaeHour * 60 + Number(getLocalDateTimeStr().substring(14, 16) || 0);
             const brand = await getEmailBranding();
 
             for (const ev of extEvents) {
@@ -2350,6 +2352,66 @@ async function runAutomatedCronJobs(isManual = false) {
         }
       } catch (extErr) {
         console.warn('External Google Calendar reminder error:', extErr.message);
+      }
+    }
+
+    // ----------------------------------------------------
+    // JOB 5C: DAILY MANDATORY CHECKLIST AUTO-REMINDER (Once per working day at 4:00 PM UAE)
+    // ----------------------------------------------------
+    if (uaeHour >= 16 && uaeHour < 18 && !todayOffInfo.isOff) {
+      try {
+        const clStore = await getDailyChecklistStore();
+        if (clStore.last_auto_remind_date !== todayStr) {
+          const activeTemplates = (clStore.templates || []).filter(t => t && t.is_active !== false);
+          if (activeTemplates.length > 0) {
+            const byUser = new Map();
+            activeTemplates.forEach(t => {
+              const uid = Number(t.user_id);
+              if (!byUser.has(uid)) byUser.set(uid, []);
+              byUser.get(uid).push(t);
+            });
+            const todayLogs = (clStore.logs && clStore.logs[todayStr]) || {};
+            const brandCl = await getEmailBranding();
+            let nudgedCount = 0;
+
+            for (const [uid, items] of byUser.entries()) {
+              const uLog = todayLogs[uid] || {};
+              const pending = items.filter(it => !(uLog[it.id] && uLog[it.id].checked));
+              if (pending.length === 0) continue;
+
+              const detailCard = buildExecutiveDetailTable([
+                { label: 'Date', value: todayStr, bold: true },
+                { label: 'Pending Items', value: `${pending.length} of ${items.length} remaining`, bold: true },
+                { label: 'Unchecked Tasks', value: pending.map(p => `• ${p.title}${p.target_time ? ` (${formatTime12h(p.target_time)})` : ''}`).join('<br>') }
+              ], { accentColor: brandCl.accent_color, headerBg: brandCl.header_bg });
+
+              await notifyUsersAndSendEmail({
+                workspace_id: 5,
+                from_user_id: 1,
+                type: 'task',
+                type_id: 0,
+                action: 'reminder',
+                title: `✅ Daily Checklist Reminder: ${pending.length} item(s) still pending today`,
+                message: `You still have ${pending.length} unchecked mandatory daily checklist item(s) for ${todayStr}: ${pending.map(p => p.title).join(', ')}. Please complete and log your remarks before end of day.`,
+                emailSubject: `[Daily Checklist Reminder] ${pending.length} Mandatory Item(s) Pending — ${todayStr}`,
+                emailHtml: `
+                  <p style="margin:0 0 8px 0;color:#4a443a;">Friendly end-of-day reminder to complete your mandatory daily checklist items and record your remarks:</p>
+                  ${detailCard}
+                `,
+                user_ids: [uid],
+                send_email: true
+              });
+              nudgedCount++;
+            }
+            clStore.last_auto_remind_date = todayStr;
+            await saveDailyChecklistStore(clStore);
+            if (nudgedCount > 0) {
+              addCronLog('CHECKLIST_REM', `Sent 4 PM daily checklist reminder to ${nudgedCount} team member(s)`);
+            }
+          }
+        }
+      } catch (clErr) {
+        console.warn('Daily checklist reminder warning:', clErr.message);
       }
     }
 
@@ -4822,6 +4884,8 @@ app.get('/api/meetings', authMiddleware, async (req, res) => {
 
         m.meeting_mode = rec.meeting_mode || 'on_location';
         m.meeting_mode_detail = rec.meeting_mode_detail || '';
+        m.cancelled_reason = rec.cancelled_reason || '';
+        m.cancelled_by = rec.cancelled_by || '';
         m.attendance_summary = {
           total: m.users.length,
           present: presentCount,
@@ -5362,9 +5426,57 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
     }
     await saveMeetingGovernanceStore(govStore);
 
+    // Gather ALL participants (meeting_user + attendance record + recurring rule + creator) so nobody is missed
     const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [meetingId]);
-    const pIds = mUsers.map(u => u.user_id);
+    const matchedRuleForNotify = (govStore.recurringRules || []).find(r =>
+      (rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
+      (r.is_active && String(r.title || '').trim().toLowerCase() === String(mt.title || '').trim().toLowerCase())
+    );
+    const attUserIds = Object.keys(rec.attendance || {}).map(Number).filter(Boolean);
+    const ruleUserIds = Array.isArray(matchedRuleForNotify?.user_ids) ? matchedRuleForNotify.user_ids.map(Number).filter(Boolean) : [];
+    const pIds = [...new Set([
+      ...mUsers.map(u => Number(u.user_id)),
+      ...attUserIds,
+      ...ruleUserIds,
+      Number(mt.user_id)
+    ].filter(Boolean))];
 
+    const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
+    const [pEmailRows] = pIds.length
+      ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [pIds])
+      : [[]];
+    const postponeEmails = [...pEmailRows.map(r => r.email), ...guestsList.map(g => g.email).filter(Boolean)];
+
+    const modeTpl = formatMeetingModeTemplate(rec.meeting_mode || 'on_location', rec.meeting_mode_detail || '');
+    const brandPostpone = await getEmailBranding();
+    const isOnlinePost = modeTpl.mode === 'online' && /^https?:\/\//i.test(modeTpl.detail);
+    const postponeDetailCard = buildExecutiveDetailTable([
+      { label: 'Meeting', value: mt.title, bold: true },
+      { label: 'Previous Slot', value: `<span style="color:#8c8578;text-decoration:line-through;">${historyEntry.from_date_time}</span>` },
+      { label: 'New Date & Time', value: `<strong>${historyEntry.to_date_time} (UAE GMT+4)</strong>`, bold: true },
+      { label: 'Meeting Mode', value: modeTpl.label },
+      modeTpl.detail ? { label: modeTpl.mode === 'online' ? 'Meeting Link' : (modeTpl.mode === 'on_call' ? 'Call Number' : 'Venue'), value: modeTpl.detail } : null,
+      reason ? { label: 'Reason', value: String(reason).trim() } : null
+    ], {
+      accentColor: brandPostpone.accent_color,
+      headerBg: brandPostpone.header_bg,
+      ctaUrl: isOnlinePost ? modeTpl.detail : '',
+      ctaLabel: isOnlinePost ? 'Join Online Meeting →' : ''
+    });
+
+    const updatedIcs = buildIcsEventString({
+      uid: `meeting-${meetingId}`,
+      title: mt.title,
+      date: new_date,
+      startTime: new_start_time,
+      endTime: new_end_time,
+      description: `${modeTpl.plainTextLine}\n${rec.agenda_notes || ''}${reason ? `\nRescheduled Reason: ${reason}` : ''}`.trim(),
+      location: modeTpl.locationStr,
+      organizerEmail: req.user.email || 'noreply@docman.ae',
+      attendees: postponeEmails
+    });
+
+    const shouldSendNotif = send_email_notification !== false && send_email_notification !== 'false';
     if (pIds.length > 0) {
       await notifyUsersAndSendEmail({
         workspace_id: mt.workspace_id,
@@ -5372,37 +5484,30 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
         type: 'meeting',
         type_id: meetingId,
         action: 'postponed',
-        title: `Meeting Postponed: ${mt.title}`,
-        message: `${actorName} postponed "${mt.title}" to ${new_date} (${formatTime12h(new_start_time)} – ${formatTime12h(new_end_time)}).${reason ? ` Reason: ${reason}` : ''}`,
-        emailSubject: `⏳ [Meeting Postponed / Rescheduled] ${mt.title} → ${new_date} (${formatTime12h(new_start_time)})`,
+        title: `⏳ Meeting Postponed: ${mt.title}`,
+        message: `${actorName} postponed "${mt.title}" from ${historyEntry.from_date_time} to ${new_date} (${formatTime12h(new_start_time)} – ${formatTime12h(new_end_time)}).${reason ? ` Reason: ${reason}` : ''}`,
+        emailSubject: `[Meeting Rescheduled] ${mt.title} → ${new_date} (${formatTime12h(new_start_time)})`,
         emailHtml: `
-          <p><strong>${actorName}</strong> has postponed and rescheduled the meeting <strong>${mt.title}</strong>:</p>
-          <div style="background: #fffbeb; padding: 16px; border-left: 4px solid #f59e0b; margin: 14px 0;">
-            <p style="margin: 0 0 6px 0;"><strong>Meeting / Agenda:</strong> ${mt.title}</p>
-            <p style="margin: 0 0 6px 0; color: #64748b; text-decoration: line-through;"><strong>Previous Slot:</strong> ${historyEntry.from_date_time}</p>
-            <p style="margin: 0 0 6px 0; color: #b45309;"><strong>New Date & Time Slot:</strong> ${historyEntry.to_date_time}</p>
-            ${reason ? `<p style="margin: 6px 0 0 0;"><strong>Reason for Postponement:</strong> ${reason}</p>` : ''}
-          </div>
-          <p style="font-size: 13px; color: #334155;">Your Weekly Meeting Calendar has been updated automatically.</p>
+          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${actorName}</strong> has postponed and rescheduled the following meeting:</p>
+          ${postponeDetailCard}
+          <p style="margin:14px 0 0 0;font-size:12.5px;color:#6b655a;">An updated <strong>invite.ics</strong> calendar file is attached so your calendar reflects the new time.</p>
         `,
+        icsAttachment: updatedIcs,
         user_ids: pIds,
-        send_email: Boolean(send_email_notification)
+        send_email: shouldSendNotif
       });
     }
+    addCronLog('POSTPONE', `Postponed "${mt.title}" (#${meetingId}) to ${new_date} ${new_start_time} — notifying ${pIds.length} team member(s) & ${guestsList.length} guest(s)`);
 
-    const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
     // Sync postponed/rescheduled slot directly to Google Calendar
-    const [pEmailRows] = pIds.length
-      ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [pIds])
-      : [[]];
-    const postponeEmails = [...pEmailRows.map(r => r.email), ...guestsList.map(g => g.email).filter(Boolean)];
     syncMeetingToGoogleCalendar({
       meetingId,
       title: mt.title,
       date: new_date,
       startTime: new_start_time,
       endTime: new_end_time,
-      description: `${rec.agenda_notes || ''}${reason ? `\nRescheduled Reason: ${reason}` : ''}`.trim(),
+      description: `${modeTpl.plainTextLine}\n${rec.agenda_notes || ''}${reason ? `\nRescheduled Reason: ${reason}` : ''}`.trim(),
+      location: modeTpl.locationStr,
       attendeeEmails: postponeEmails,
       existingEventId: rec.google_event_id || null
     }).then(async (gRes) => {
@@ -5416,23 +5521,134 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
       }
     }).catch(() => {});
 
-    if (Boolean(send_email_notification) && guestsList.length > 0) {
+    if (shouldSendNotif && guestsList.length > 0) {
       await sendEmailToGuests(guestsList, {
-        subject: `⏳ [Meeting Postponed / Rescheduled] ${mt.title} → ${new_date} (${formatTime12h(new_start_time)})`,
+        subject: `[Meeting Rescheduled] ${mt.title} → ${new_date} (${formatTime12h(new_start_time)})`,
         html: `
-          <p>The meeting <strong>${mt.title}</strong> has been postponed to a new date and time slot by <strong>${actorName}</strong>:</p>
-          <div style="background: #fffbeb; padding: 16px; border-left: 4px solid #f59e0b; margin: 14px 0;">
-            <p style="margin: 0 0 6px 0; color: #64748b; text-decoration: line-through;"><strong>Previous Slot:</strong> ${historyEntry.from_date_time}</p>
-            <p style="margin: 0 0 6px 0; color: #b45309;"><strong>New Date & Time Slot:</strong> ${historyEntry.to_date_time}</p>
-            ${reason ? `<p style="margin: 6px 0 0 0;"><strong>Reason:</strong> ${reason}</p>` : ''}
-          </div>
+          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${actorName}</strong> has postponed and rescheduled your upcoming meeting:</p>
+          ${postponeDetailCard}
         `
       });
     }
 
     res.json({
       error: false,
-      message: `Meeting postponed to ${new_date} (${formatTime12h(new_start_time)} – ${formatTime12h(new_end_time)}) & participants/guests notified`
+      message: `Meeting postponed to ${new_date} (${formatTime12h(new_start_time)} – ${formatTime12h(new_end_time)}) & ${pIds.length} attendee(s) notified`
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Cancel a Meeting (Marks status as 'cancelled', removes from Google Calendar, notifies all Team Members & Guests)
+app.put('/api/meetings/:id/cancel', authMiddleware, async (req, res) => {
+  try {
+    const meetingId = Number(req.params.id);
+    const {
+      reason = '',
+      send_email_notification = true
+    } = req.body || {};
+
+    const [mRows] = await pool.query('SELECT * FROM meetings WHERE id = ? LIMIT 1', [meetingId]);
+    if (!mRows.length) {
+      return res.status(404).json({ error: true, message: 'Meeting not found' });
+    }
+    const mt = mRows[0];
+    const mtDate = String(mt.start_date_time || '').substring(0, 10);
+    const mtStart = String(mt.start_date_time || '').substring(11, 16);
+    const mtEnd = String(mt.end_date_time || '').substring(11, 16);
+    const actorName = `${req.user.first_name || ''} ${req.user.last_name || ''}`.trim();
+
+    const govStore = await getMeetingGovernanceStore();
+    const rec = govStore.records[meetingId] || {
+      meeting_id: meetingId,
+      scope: 'team',
+      attendance: {},
+      guests: [],
+      guest_attendance: {}
+    };
+
+    rec.status = 'cancelled';
+    rec.cancelled_reason = String(reason || '').trim();
+    rec.cancelled_by = actorName;
+    rec.cancelled_at = getLocalDateTimeStr();
+    govStore.records[meetingId] = rec;
+
+    // Exclude this date from recurring rule projection so it stays cancelled on the calendar
+    const matchedRule = (govStore.recurringRules || []).find(r =>
+      (rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
+      (r.is_active && String(r.title || '').trim().toLowerCase() === String(mt.title || '').trim().toLowerCase())
+    );
+    if (matchedRule && mtDate) {
+      matchedRule.excluded_dates = Array.isArray(matchedRule.excluded_dates) ? matchedRule.excluded_dates : [];
+      if (!matchedRule.excluded_dates.includes(mtDate)) matchedRule.excluded_dates.push(mtDate);
+    }
+
+    // Remove single-occurrence event from Google Calendar (do not delete a shared master recurring series event)
+    if (rec.google_event_id && (!matchedRule || matchedRule.google_event_id !== rec.google_event_id)) {
+      deleteGoogleCalendarEvent(rec.google_event_id).catch(() => {});
+      rec.google_event_id = null;
+      rec.google_html_link = null;
+    }
+
+    await saveMeetingGovernanceStore(govStore);
+
+    // Gather ALL participants (meeting_user + attendance + recurring rule + creator)
+    const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [meetingId]);
+    const attUserIds = Object.keys(rec.attendance || {}).map(Number).filter(Boolean);
+    const ruleUserIds = Array.isArray(matchedRule?.user_ids) ? matchedRule.user_ids.map(Number).filter(Boolean) : [];
+    const pIds = [...new Set([
+      ...mUsers.map(u => Number(u.user_id)),
+      ...attUserIds,
+      ...ruleUserIds,
+      Number(mt.user_id)
+    ].filter(Boolean))];
+    const guestsList = Array.isArray(rec.guests) ? rec.guests : [];
+
+    const brandCancel = await getEmailBranding();
+    const cancelDetailCard = buildExecutiveDetailTable([
+      { label: 'Meeting', value: `<span style="text-decoration:line-through;color:#8c8578;">${mt.title}</span>`, bold: true },
+      { label: 'Status', value: '<strong style="color:#dc2626;">Cancelled</strong>', bold: true },
+      { label: 'Original Date', value: mtDate },
+      { label: 'Original Time', value: `${formatTime12h(mtStart)} – ${formatTime12h(mtEnd)} (UAE GMT+4)` },
+      { label: 'Cancelled By', value: actorName },
+      rec.cancelled_reason ? { label: 'Reason', value: rec.cancelled_reason } : null
+    ], { accentColor: '#dc2626', headerBg: brandCancel.header_bg });
+
+    const shouldNotify = send_email_notification !== false && send_email_notification !== 'false';
+    if (pIds.length > 0) {
+      await notifyUsersAndSendEmail({
+        workspace_id: mt.workspace_id,
+        from_user_id: req.user.id,
+        type: 'meeting',
+        type_id: meetingId,
+        action: 'cancelled',
+        title: `🚫 Meeting Cancelled: ${mt.title}`,
+        message: `${actorName} cancelled the meeting "${mt.title}" scheduled for ${mtDate} (${formatTime12h(mtStart)} – ${formatTime12h(mtEnd)}).${rec.cancelled_reason ? ` Reason: ${rec.cancelled_reason}` : ''}`,
+        emailSubject: `[Meeting Cancelled] ${mt.title} — ${mtDate} (${formatTime12h(mtStart)})`,
+        emailHtml: `
+          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${actorName}</strong> has cancelled the following scheduled meeting. No attendance is required:</p>
+          ${cancelDetailCard}
+        `,
+        user_ids: pIds,
+        send_email: shouldNotify
+      });
+    }
+
+    if (shouldNotify && guestsList.length > 0) {
+      await sendEmailToGuests(guestsList, {
+        subject: `[Meeting Cancelled] ${mt.title} — ${mtDate} (${formatTime12h(mtStart)})`,
+        html: `
+          <p style="margin:0 0 8px 0;color:#4a443a;">Please note that the following meeting has been cancelled by <strong>${actorName}</strong>:</p>
+          ${cancelDetailCard}
+        `
+      });
+    }
+
+    addCronLog('CANCEL_MEETING', `Cancelled "${mt.title}" (#${meetingId}) on ${mtDate} — notified ${pIds.length} team member(s) & ${guestsList.length} guest(s)`);
+    res.json({
+      error: false,
+      message: `Meeting "${mt.title}" cancelled & ${pIds.length} attendee(s) notified`
     });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
@@ -8961,6 +9177,458 @@ ${contextBlock}
       modelUsed: aiRes.modelUsed,
       meetingsAnalyzed: meetings.length,
       tasksAnalyzed: monthTasks.length
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// ==========================================
+// DAILY MANDATORY CHECKLISTS & MONTHLY/YEARLY KPI SCORECARD
+// Stored cleanly in `settings` (variable = 'ceo_daily_checklists_store')
+// ==========================================
+async function getDailyChecklistStore() {
+  const defaults = { templates: [], logs: {}, last_auto_remind_date: '' };
+  try {
+    const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_daily_checklists_store' LIMIT 1");
+    if (!rows.length || !rows[0].value) return defaults;
+    const parsed = JSON.parse(rows[0].value);
+    return {
+      templates: Array.isArray(parsed.templates) ? parsed.templates : [],
+      logs: (parsed.logs && typeof parsed.logs === 'object') ? parsed.logs : {},
+      last_auto_remind_date: String(parsed.last_auto_remind_date || '')
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+async function saveDailyChecklistStore(store) {
+  // Keep up to 400 days of daily logs (more than a full year for Yearly KPI!)
+  const logDates = Object.keys(store.logs || {}).sort();
+  if (logDates.length > 400) {
+    logDates.slice(0, logDates.length - 400).forEach(d => delete store.logs[d]);
+  }
+  const jsonStr = JSON.stringify({
+    templates: Array.isArray(store.templates) ? store.templates : [],
+    logs: store.logs || {},
+    last_auto_remind_date: String(store.last_auto_remind_date || '')
+  });
+  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_daily_checklists_store' LIMIT 1");
+  if (rows.length) {
+    await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_daily_checklists_store'", [jsonStr]);
+  } else {
+    await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_daily_checklists_store', ?, NOW(), NOW())", [jsonStr]);
+  }
+}
+
+// GET /api/checklists?date=YYYY-MM-DD&user_id=all|<id>
+app.get('/api/checklists', authMiddleware, async (req, res) => {
+  try {
+    const todayStr = getLocalDateStr();
+    const dateStr = (req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)) ? req.query.date : todayStr;
+    const isAdminView = Boolean(req.user.isAdminOrHasAllDataAccess || req.user.isStrictAdmin);
+    const requestedUid = (isAdminView && req.query.user_id && req.query.user_id !== 'all')
+      ? Number(req.query.user_id)
+      : Number(req.user.id);
+
+    const store = await getDailyChecklistStore();
+    const calCfg = await getHolidayCalendarConfig();
+    const offInfo = getOffDayInfo(dateStr, calCfg);
+    const dateLogs = (store.logs && store.logs[dateStr]) || {};
+
+    const [usersRows] = await pool.query(`
+      SELECT u.id, u.first_name, u.last_name, u.email,
+             GROUP_CONCAT(DISTINCT r.name SEPARATOR ', ') AS role_names
+      FROM users u
+      LEFT JOIN model_has_roles mhr ON mhr.model_id = u.id AND mhr.model_type LIKE '%User'
+      LEFT JOIN roles r ON r.id = mhr.role_id
+      WHERE u.status = 1
+      GROUP BY u.id
+      ORDER BY u.first_name ASC
+    `);
+    const userMap = new Map();
+    usersRows.forEach(u => userMap.set(Number(u.id), {
+      id: Number(u.id),
+      name: `${u.first_name || ''} ${u.last_name || ''}`.trim(),
+      email: u.email || '',
+      role: u.role_names || 'Team Member'
+    }));
+
+    const activeTemplates = (store.templates || []).filter(t => t && t.is_active !== false);
+
+    // Build focused checklist for requestedUid (Employee's own checklist or selected user for Admin)
+    const targetTemplates = activeTemplates.filter(t => Number(t.user_id) === requestedUid);
+    const targetLogs = dateLogs[requestedUid] || {};
+    const myItems = targetTemplates.map(t => {
+      const log = targetLogs[t.id] || {};
+      return {
+        id: t.id,
+        user_id: Number(t.user_id),
+        title: t.title,
+        target_time: t.target_time || '',
+        is_mandatory: t.is_mandatory !== false,
+        checked: Boolean(log.checked),
+        checked_at: log.checked_at || '',
+        is_late: Boolean(log.is_late),
+        comment: log.comment || ''
+      };
+    });
+
+    // Build compact Team Compliance Board (Admin/Manager only)
+    const teamBoard = [];
+    if (isAdminView) {
+      const grouped = new Map();
+      activeTemplates.forEach(t => {
+        const uid = Number(t.user_id);
+        if (!grouped.has(uid)) grouped.set(uid, []);
+        grouped.get(uid).push(t);
+      });
+      for (const [uid, items] of grouped.entries()) {
+        const uInfo = userMap.get(uid) || { id: uid, name: `User #${uid}`, role: 'Team Member' };
+        const uLog = dateLogs[uid] || {};
+        let done = 0;
+        let lastCheck = '';
+        let latestComment = '';
+        items.forEach(it => {
+          const entry = uLog[it.id];
+          if (entry && entry.checked) {
+            done++;
+            if (entry.checked_at && (!lastCheck || entry.checked_at > lastCheck)) {
+              lastCheck = entry.checked_at;
+              if (entry.comment) latestComment = entry.comment;
+            } else if (!latestComment && entry.comment) {
+              latestComment = entry.comment;
+            }
+          }
+        });
+        teamBoard.push({
+          user_id: uid,
+          name: uInfo.name,
+          role: uInfo.role,
+          done,
+          total: items.length,
+          pct: items.length ? Math.round((done / items.length) * 100) : 0,
+          last_check: lastCheck,
+          latest_comment: latestComment
+        });
+      }
+      teamBoard.sort((a, b) => a.pct - b.pct || a.name.localeCompare(b.name));
+    }
+
+    res.json({
+      error: false,
+      date: dateStr,
+      isToday: dateStr === todayStr,
+      offDay: offInfo,
+      isAdminView,
+      selectedUser: userMap.get(requestedUid) || { id: requestedUid, name: 'Team Member', role: '' },
+      items: myItems,
+      teamBoard
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Add a new mandatory daily checklist item for a user (Admin / Manager)
+app.post('/api/checklists/items', authMiddleware, async (req, res) => {
+  if (!req.user.isAdminOrHasAllDataAccess && !req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Admins / Managers can assign daily checklist items.' });
+  }
+  try {
+    const userId = Number(req.body?.user_id);
+    const title = String(req.body?.title || '').trim();
+    const targetTime = String(req.body?.target_time || '').trim().substring(0, 5);
+    const isMandatory = req.body?.is_mandatory !== false;
+    if (!userId || !title) {
+      return res.status(400).json({ error: true, message: 'Employee and checklist item title are required.' });
+    }
+    const store = await getDailyChecklistStore();
+    const newItem = {
+      id: `cl_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      user_id: userId,
+      title,
+      target_time: /^\d{2}:\d{2}$/.test(targetTime) ? targetTime : '',
+      is_mandatory: isMandatory,
+      is_active: true,
+      created_by: req.user.id,
+      created_at: getLocalDateTimeStr()
+    };
+    store.templates.push(newItem);
+    await saveDailyChecklistStore(store);
+    res.json({ error: false, message: `Added daily checklist item "${title}"`, item: newItem });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Remove a daily checklist item (Admin / Manager)
+app.delete('/api/checklists/items/:itemId', authMiddleware, async (req, res) => {
+  if (!req.user.isAdminOrHasAllDataAccess && !req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Only Admins / Managers can remove checklist items.' });
+  }
+  try {
+    const { itemId } = req.params;
+    const store = await getDailyChecklistStore();
+    store.templates = (store.templates || []).filter(t => t.id !== itemId);
+    await saveDailyChecklistStore(store);
+    res.json({ error: false, message: 'Checklist item removed' });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Check / Uncheck or update remark on a daily checklist item (auto-stamps UAE GMT+4 time)
+app.post('/api/checklists/check', authMiddleware, async (req, res) => {
+  try {
+    const { item_id, date, checked, comment = '' } = req.body || {};
+    const dateStr = (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) ? date : getLocalDateStr();
+    const store = await getDailyChecklistStore();
+    const tpl = (store.templates || []).find(t => t.id === item_id);
+    if (!tpl) {
+      return res.status(404).json({ error: true, message: 'Checklist item not found.' });
+    }
+    const ownerUid = Number(tpl.user_id);
+    const isAdmin = Boolean(req.user.isAdminOrHasAllDataAccess || req.user.isStrictAdmin);
+    if (!isAdmin && Number(req.user.id) !== ownerUid) {
+      return res.status(403).json({ error: true, message: 'You can only update your own daily checklist.' });
+    }
+
+    if (!store.logs[dateStr]) store.logs[dateStr] = {};
+    if (!store.logs[dateStr][ownerUid]) store.logs[dateStr][ownerUid] = {};
+    const prev = store.logs[dateStr][ownerUid][item_id] || {};
+
+    const nowUaeFull = getLocalDateTimeStr();
+    const nowUaeHHMM = nowUaeFull.substring(11, 16);
+    const nextChecked = checked !== undefined ? Boolean(checked) : Boolean(prev.checked);
+    const stampedTime = nextChecked ? (prev.checked && prev.checked_at ? prev.checked_at : nowUaeHHMM) : '';
+    const isLate = Boolean(nextChecked && tpl.target_time && stampedTime && stampedTime > tpl.target_time);
+
+    store.logs[dateStr][ownerUid][item_id] = {
+      checked: nextChecked,
+      checked_at: stampedTime,
+      checked_at_iso: nextChecked ? (prev.checked_at_iso || nowUaeFull) : '',
+      is_late: isLate,
+      comment: String(comment !== undefined ? comment : (prev.comment || '')).trim().slice(0, 500),
+      updated_by: req.user.id
+    };
+    await saveDailyChecklistStore(store);
+
+    res.json({
+      error: false,
+      message: nextChecked ? `Checked off at ${formatTime12h(stampedTime)} (GMT+4)` : 'Marked as pending',
+      entry: store.logs[dateStr][ownerUid][item_id]
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Nudge / Remind one or all employees with pending daily checklist items
+app.post('/api/checklists/remind', authMiddleware, async (req, res) => {
+  if (!req.user.isAdminOrHasAllDataAccess && !req.user.isStrictAdmin) {
+    return res.status(403).json({ error: true, message: 'Admin / Manager only.' });
+  }
+  try {
+    const dateStr = (req.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date)) ? req.body.date : getLocalDateStr();
+    const targetUserId = req.body?.user_id ? Number(req.body.user_id) : null;
+    const store = await getDailyChecklistStore();
+    const activeTemplates = (store.templates || []).filter(t => t && t.is_active !== false);
+    const dateLogs = (store.logs && store.logs[dateStr]) || {};
+
+    const byUser = new Map();
+    activeTemplates.forEach(t => {
+      const uid = Number(t.user_id);
+      if (targetUserId && uid !== targetUserId) return;
+      if (!byUser.has(uid)) byUser.set(uid, []);
+      byUser.get(uid).push(t);
+    });
+
+    const brand = await getEmailBranding();
+    let reminded = 0;
+    for (const [uid, items] of byUser.entries()) {
+      const uLog = dateLogs[uid] || {};
+      const pending = items.filter(it => !(uLog[it.id] && uLog[it.id].checked));
+      if (pending.length === 0) continue;
+
+      const detailCard = buildExecutiveDetailTable([
+        { label: 'Date', value: dateStr, bold: true },
+        { label: 'Pending Items', value: `${pending.length} of ${items.length} remaining`, bold: true },
+        { label: 'Unchecked Tasks', value: pending.map(p => `• ${p.title}${p.target_time ? ` (${formatTime12h(p.target_time)})` : ''}`).join('<br>') }
+      ], { accentColor: brand.accent_color, headerBg: brand.header_bg });
+
+      await notifyUsersAndSendEmail({
+        workspace_id: 5,
+        from_user_id: req.user.id,
+        type: 'task',
+        type_id: 0,
+        action: 'reminder',
+        title: `✅ Daily Checklist Reminder: ${pending.length} item(s) pending`,
+        message: `${req.user.first_name} reminded you to complete ${pending.length} pending daily checklist item(s) for ${dateStr}: ${pending.map(p => p.title).join(', ')}.`,
+        emailSubject: `[Action Required] ${pending.length} Daily Checklist Item(s) Pending — ${dateStr}`,
+        emailHtml: `
+          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${req.user.first_name} ${req.user.last_name || ''}</strong> sent a reminder regarding your pending mandatory daily checklist items:</p>
+          ${detailCard}
+        `,
+        user_ids: [uid],
+        send_email: true
+      });
+      reminded++;
+    }
+
+    res.json({
+      error: false,
+      message: reminded > 0 ? `Sent Email + WhatsApp reminder to ${reminded} employee(s)!` : 'Everyone is already 100% done for this date!'
+    });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Monthly & Yearly Daily Checklist KPI Scorecard
+app.get('/api/checklists/kpi', authMiddleware, async (req, res) => {
+  try {
+    const period = req.query.period === 'yearly' ? 'yearly' : 'monthly';
+    const todayStr = getLocalDateStr();
+    const month = (req.query.month && /^\d{4}-\d{2}$/.test(req.query.month)) ? req.query.month : todayStr.substring(0, 7);
+    const year = (req.query.year && /^\d{4}$/.test(req.query.year)) ? req.query.year : todayStr.substring(0, 4);
+
+    let startDate, endDate;
+    if (period === 'yearly') {
+      startDate = `${year}-01-01`;
+      endDate = `${year}-12-31`;
+    } else {
+      const [y, m] = month.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      startDate = `${month}-01`;
+      endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
+    }
+    // Cap endDate at todayStr so future days aren't counted as missed!
+    const effectiveEnd = endDate > todayStr ? todayStr : endDate;
+
+    const store = await getDailyChecklistStore();
+    const calCfg = await getHolidayCalendarConfig();
+    const isAdmin = Boolean(req.user.isAdminOrHasAllDataAccess || req.user.isStrictAdmin);
+
+    const [usersRows] = await pool.query(`
+      SELECT u.id, u.first_name, u.last_name,
+             GROUP_CONCAT(DISTINCT r.name SEPARATOR ', ') AS role_names
+      FROM users u
+      LEFT JOIN model_has_roles mhr ON mhr.model_id = u.id AND mhr.model_type LIKE '%User'
+      LEFT JOIN roles r ON r.id = mhr.role_id
+      WHERE u.status = 1
+      GROUP BY u.id
+    `);
+    const userMap = new Map();
+    usersRows.forEach(u => userMap.set(Number(u.id), {
+      name: `${u.first_name || ''} ${u.last_name || ''}`.trim(),
+      role: u.role_names || 'Team Member'
+    }));
+
+    // Pull approved leaves in range so leave days never penalize KPI!
+    const [leaveRows] = await pool.query(`
+      SELECT user_id, DATE(from_date) AS f, DATE(to_date) AS t
+      FROM leave_requests
+      WHERE LOWER(COALESCE(status, '')) = 'approved'
+        AND DATE(from_date) <= ? AND DATE(to_date) >= ?
+    `, [effectiveEnd, startDate]).catch(() => [[]]);
+
+    const leavesByUser = new Map();
+    (leaveRows || []).forEach(lv => {
+      const uid = Number(lv.user_id);
+      if (!leavesByUser.has(uid)) leavesByUser.set(uid, []);
+      leavesByUser.get(uid).push({
+        from: String(lv.f).substring(0, 10),
+        to: String(lv.t).substring(0, 10)
+      });
+    });
+
+    // Build list of working dates from startDate to effectiveEnd
+    const workingDates = [];
+    if (startDate <= effectiveEnd) {
+      const cur = new Date(startDate + 'T12:00:00Z');
+      let guard = 0;
+      while (cur.toISOString().substring(0, 10) <= effectiveEnd && guard < 400) {
+        const dStr = cur.toISOString().substring(0, 10);
+        if (!getOffDayInfo(dStr, calCfg).isOff) workingDates.push(dStr);
+        cur.setUTCDate(cur.getUTCDate() + 1);
+        guard++;
+      }
+    }
+
+    const activeTemplates = (store.templates || []).filter(t => t && t.is_active !== false);
+    const byUser = new Map();
+    activeTemplates.forEach(t => {
+      const uid = Number(t.user_id);
+      if (!isAdmin && uid !== Number(req.user.id)) return;
+      if (!byUser.has(uid)) byUser.set(uid, []);
+      byUser.get(uid).push(t);
+    });
+
+    const scorecard = [];
+    for (const [uid, items] of byUser.entries()) {
+      const uInfo = userMap.get(uid) || { name: `User #${uid}`, role: 'Team Member' };
+      const uLeaves = leavesByUser.get(uid) || [];
+      const isUserOnLeave = (dStr) => uLeaves.some(lv => dStr >= lv.from && dStr <= lv.to);
+
+      let activeWorkingDays = 0;
+      let expectedItems = 0;
+      let completedItems = 0;
+      let onTimeItems = 0;
+      let perfectDays = 0;
+
+      for (const dStr of workingDates) {
+        if (isUserOnLeave(dStr)) continue;
+        // Only count items that existed on or before this date
+        const dueItems = items.filter(it => !it.created_at || String(it.created_at).substring(0, 10) <= dStr);
+        if (dueItems.length === 0) continue;
+
+        activeWorkingDays++;
+        expectedItems += dueItems.length;
+        const uLog = (store.logs && store.logs[dStr] && store.logs[dStr][uid]) || {};
+        let dayDone = 0;
+        dueItems.forEach(it => {
+          const entry = uLog[it.id];
+          if (entry && entry.checked) {
+            dayDone++;
+            completedItems++;
+            if (!entry.is_late) onTimeItems++;
+          }
+        });
+        if (dayDone === dueItems.length) perfectDays++;
+      }
+
+      const completionRate = expectedItems > 0 ? Math.round((completedItems / expectedItems) * 100) : 0;
+      const onTimeRate = completedItems > 0 ? Math.round((onTimeItems / completedItems) * 100) : 0;
+      const missedItems = Math.max(0, expectedItems - completedItems);
+      const grade = completionRate >= 95 ? 'A+' : completionRate >= 85 ? 'A' : completionRate >= 70 ? 'B' : completionRate >= 50 ? 'C' : 'D';
+
+      scorecard.push({
+        user_id: uid,
+        name: uInfo.name,
+        role: uInfo.role,
+        daily_items_count: items.length,
+        working_days: activeWorkingDays,
+        expected_items: expectedItems,
+        completed_items: completedItems,
+        missed_items: missedItems,
+        completion_rate: completionRate,
+        on_time_rate: onTimeRate,
+        perfect_days: perfectDays,
+        grade
+      });
+    }
+
+    scorecard.sort((a, b) => b.completion_rate - a.completion_rate || b.on_time_rate - a.on_time_rate);
+    res.json({
+      error: false,
+      period,
+      month,
+      year,
+      rangeStart: startDate,
+      rangeEnd: effectiveEnd,
+      scorecard
     });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
