@@ -1990,47 +1990,63 @@ function renderWeeklyMeetingsCalendar() {
     const projectedDayMeetings = [];
     if (dStr >= todayStr) {
       const existingTitles = new Set(realDayMeetings.map(m => String(m.title || '').trim().toLowerCase()));
-      const calCfg = state.holidayCalendar || {};
+      const existingRuleIds = new Set(realDayMeetings.map(m => m.recurring_rule_id).filter(Boolean)); // also catches a renamed occurrence
+      const calCfg = state.meta?.holidayCalendar || {};
       const offDays = Array.isArray(calCfg.weekly_off_days) ? calCfg.weekly_off_days.map(Number) : [];
       const holidays = new Set((calCfg.holidays || []).map(h => String(h.date || h).substring(0, 10)));
-      const dayIsOff = Boolean(calCfg.pause_recurring_meetings) && (offDays.includes(d.getDay()) || holidays.has(dStr));
+      const isOffDay = (ds) => Boolean(calCfg.pause_recurring_meetings) &&
+        (offDays.includes(new Date(ds + 'T12:00:00Z').getUTCDay()) || holidays.has(ds));
+      const dayIsOff = isOffDay(dStr);
+      // Off-days directly before this day: weekly/monthly meetings that fall on them move here (same as the server)
+      const precedingOffDays = [];
+      for (let dt = new Date(dStr + 'T12:00:00Z'), i = 0; i < 31; i++) {
+        dt.setUTCDate(dt.getUTCDate() - 1);
+        const ds = dt.toISOString().substring(0, 10);
+        if (!isOffDay(ds)) break;
+        precedingOffDays.push(ds);
+      }
 
       if (!dayIsOff) {
         (state.meetingRecurringRules || []).forEach(rule => {
           if (!rule || !rule.is_active) return;
           const titleKey = String(rule.title || '').trim().toLowerCase();
-          if (existingTitles.has(titleKey)) return;
+          if (existingTitles.has(titleKey) || existingRuleIds.has(rule.id)) return;
           const excluded = Array.isArray(rule.excluded_dates) ? rule.excluded_dates : [];
           if (excluded.includes(dStr)) return;
 
           const anchorStr = String(rule.starts_from || rule.last_generated_date || todayStr).substring(0, 10);
-          if (dStr < anchorStr) return;
-          const anchorDt = new Date(anchorStr + 'T12:00:00Z');
-          const candDt = new Date(dStr + 'T12:00:00Z');
-          const diffDays = Math.round((candDt - anchorDt) / 86400000);
           const freq = rule.frequency || 'weekly';
+          const fallsOn = (candStr) => {
+            if (candStr < anchorStr) return false;
+            const anchorDt = new Date(anchorStr + 'T12:00:00Z');
+            const candDt = new Date(candStr + 'T12:00:00Z');
+            const diffDays = Math.round((candDt - anchorDt) / 86400000);
 
-          let matches = false;
-          if (freq === 'daily') matches = diffDays >= 0;
-          else if (freq === 'weekly') matches = diffDays >= 0 && diffDays % 7 === 0;
-          else if (freq === 'biweekly') matches = diffDays >= 0 && diffDays % 14 === 0;
-          else if (freq === 'monthly') matches = candDt.getUTCDate() === anchorDt.getUTCDate();
-          else if (freq === 'yearly') matches = candDt.getUTCDate() === anchorDt.getUTCDate() && candDt.getUTCMonth() === anchorDt.getUTCMonth();
-          else if (freq === 'weekdays') {
-            const wds = Array.isArray(rule.weekdays) ? rule.weekdays.map(Number) : [];
-            matches = diffDays >= 0 && wds.includes(candDt.getUTCDay());
-          }
-          else if (freq === 'custom') {
-            const n = Math.max(1, Number(rule.interval_count) || 1);
-            const u = String(rule.interval_unit || 'weeks').toLowerCase();
-            if (u === 'days') matches = diffDays >= 0 && diffDays % n === 0;
-            else if (u === 'months') {
-              const monthDiff = (candDt.getUTCFullYear() - anchorDt.getUTCFullYear()) * 12 + (candDt.getUTCMonth() - anchorDt.getUTCMonth());
-              matches = monthDiff >= 0 && monthDiff % n === 0 && candDt.getUTCDate() === anchorDt.getUTCDate();
-            } else {
-              matches = diffDays >= 0 && diffDays % (n * 7) === 0;
+            let matches = false;
+            if (freq === 'daily') matches = diffDays >= 0;
+            else if (freq === 'weekly') matches = diffDays >= 0 && diffDays % 7 === 0;
+            else if (freq === 'biweekly') matches = diffDays >= 0 && diffDays % 14 === 0;
+            else if (freq === 'monthly') matches = candDt.getUTCDate() === anchorDt.getUTCDate();
+            else if (freq === 'yearly') matches = candDt.getUTCDate() === anchorDt.getUTCDate() && candDt.getUTCMonth() === anchorDt.getUTCMonth();
+            else if (freq === 'weekdays') {
+              const wds = Array.isArray(rule.weekdays) ? rule.weekdays.map(Number) : [];
+              matches = diffDays >= 0 && wds.includes(candDt.getUTCDay());
             }
-          }
+            else if (freq === 'custom') {
+              const n = Math.max(1, Number(rule.interval_count) || 1);
+              const u = String(rule.interval_unit || 'weeks').toLowerCase();
+              if (u === 'days') matches = diffDays >= 0 && diffDays % n === 0;
+              else if (u === 'months') {
+                const monthDiff = (candDt.getUTCFullYear() - anchorDt.getUTCFullYear()) * 12 + (candDt.getUTCMonth() - anchorDt.getUTCMonth());
+                matches = monthDiff >= 0 && monthDiff % n === 0 && candDt.getUTCDate() === anchorDt.getUTCDate();
+              } else {
+                matches = diffDays >= 0 && diffDays % (n * 7) === 0;
+              }
+            }
+            return matches;
+          };
+          const movesOffDays = freq !== 'daily' && freq !== 'weekdays';
+          const matches = fallsOn(dStr) || (movesOffDays && precedingOffDays.some(fallsOn));
 
           if (matches) {
             const stT = String(rule.start_time || '10:00').substring(0, 5);
@@ -2123,6 +2139,16 @@ function renderWeeklyMeetingsCalendar() {
             <div class="text-xs font-bold leading-snug text-slate-800 dark:text-slate-100">${escapeHtml(m.title)}</div>
             <div class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">🔁 ${escapeHtml(m.recurring_frequency)} • Auto-aligned</div>
             <div class="text-[10px] text-slate-500">👥 ${(m.users || []).length} team${(m.guests || []).length ? ` • 🎟️ ${(m.guests || []).length} guests` : ''}</div>
+            <div class="flex flex-wrap gap-1 pt-1">
+              ${[
+                ['edit', '✏️ Edit', 'Edit Meeting', 'flex-1 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-emerald-500'],
+                ['postpone', '⏳', 'Postpone / Reschedule', 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'],
+                ['cancel', '🚫', 'Cancel Meeting', 'bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 border-red-200 dark:border-red-800'],
+                ['delete', '🗑', 'Delete Meeting', 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-red-600 border-slate-200 dark:border-slate-700']
+              ].map(([action, text, title, btnCls]) =>
+                `<button type="button" onclick="openAutoMeeting(this, '${escapeHtml(m.recurring_rule_id)}', '${dStr}', '${action}')" title="${title}" aria-label="${title}" class="px-2 py-1.5 rounded-md border text-[10px] font-bold ${btnCls}">${text}</button>`
+              ).join('')}
+            </div>
           </div>
         `;
       }
@@ -2178,6 +2204,30 @@ window.openMeetingModalForDate = function(dateStr) {
 // ============================================================================
 // POSTPONE / RESCHEDULE MEETING
 // ============================================================================
+// Green AUTO cards are previews of a repeating meeting: save that date as a real meeting first, then open the chosen action
+window.openAutoMeeting = async function(btn, ruleId, dateStr, action) {
+  const buttons = btn.parentElement.querySelectorAll('button');
+  buttons.forEach(b => { b.disabled = true; });
+  try {
+    const { id } = await apiFetch(`/api/meetings/recurring/${encodeURIComponent(ruleId)}/occurrence`, {
+      method: 'POST',
+      body: JSON.stringify({ date: dateStr })
+    });
+    await loadAllData();
+    if (!(state.meetings || []).some(m => Number(m.id) === Number(id))) {
+      throw new Error('Could not open this meeting. Please refresh and try again.');
+    }
+    if (action === 'edit') openMeetingModal('team', id);
+    else if (action === 'postpone') openPostponeMeetingModal(id);
+    else if (action === 'cancel') openCancelMeetingModal(id);
+    else await deleteMeeting(id);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+  }
+};
+
 window.openPostponeMeetingModal = function(meetingId) {
   const m = state.meetings.find(x => Number(x.id) === Number(meetingId));
   if (!m) return;

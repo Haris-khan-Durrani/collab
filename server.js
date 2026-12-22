@@ -1932,6 +1932,62 @@ function computeNextRecurringSlotDate(rule, calCfg = null) {
   return calCfg ? advanceToWorkingDay(candidate, calCfg) : candidate;
 }
 
+// The saved meeting of a series on a date, also when that one meeting was renamed
+async function findSeriesOccurrenceId(rule, dateStr, govStore) {
+  const [rows] = await pool.query('SELECT id, title FROM meetings WHERE DATE(start_date_time) = ?', [dateStr]);
+  const titleKey = String(rule.title || '').trim().toLowerCase();
+  const match = rows.find(r => govStore.records[r.id]?.recurring_rule_id === rule.id) ||
+    rows.find(r => String(r.title || '').trim().toLowerCase() === titleKey);
+  return match ? match.id : null;
+}
+
+// Saves one date of a series as a real meeting and adds its record to govStore (the caller saves the store)
+async function createSeriesOccurrence(rule, dateStr, govStore) {
+  const [ins] = await pool.query(`
+    INSERT INTO meetings (workspace_id, user_id, title, start_date_time, end_date_time, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, NOW(), NOW())
+  `, [
+    rule.workspace_id || 5,
+    String(rule.creator_id || 1),
+    rule.title,
+    `${dateStr} ${String(rule.start_time || '10:00').substring(0, 5)}:00`,
+    `${dateStr} ${String(rule.end_time || '11:00').substring(0, 5)}:00`
+  ]);
+  const meetingId = ins.insertId;
+  const userIds = [...new Set((rule.user_ids || []).map(Number).filter(Boolean))];
+  if (userIds.length > 0) {
+    await pool.query('INSERT INTO meeting_user (meeting_id, user_id) VALUES ?', [userIds.map(uid => [meetingId, uid])]);
+  }
+
+  const pending = () => ({ status: 'pending', note: '', updated_at: null });
+  const guests = Array.isArray(rule.guests) ? rule.guests : [];
+  govStore.records[meetingId] = {
+    meeting_id: meetingId,
+    scope: rule.scope || (userIds.length <= 2 ? 'individual' : 'team'),
+    meeting_mode: rule.meeting_mode || 'on_location',
+    meeting_mode_detail: rule.meeting_mode_detail || '',
+    is_recurring: true,
+    recurring_frequency: rule.frequency_label || rule.frequency,
+    recurring_interval: rule.interval_count || 1,
+    recurring_unit: rule.interval_unit || 'weeks',
+    recurring_weekdays: normalizeWeekdays(rule.weekdays),
+    recurring_rule_id: rule.id,
+    status: 'scheduled',
+    attendance: Object.fromEntries(userIds.map(uid => [uid, pending()])),
+    guests,
+    guest_attendance: Object.fromEntries(guests.map(g => [g.id, pending()])),
+    postponed_count: 0,
+    postponed_history: [],
+    day_before_reminder_sent: false,
+    mom_discussion: '',
+    mom_highlights: '',
+    mom_decisions: '',
+    mom_recorded_by: null,
+    mom_updated_at: null
+  };
+  return meetingId;
+}
+
 // Auto-project active recurring meetings across any date range (up to a full year)
 // Respects company holidays/off-days, excluded (postponed/deleted) dates, and never duplicates real DB meetings.
 function projectRecurringMeetingsForRange({
@@ -1942,7 +1998,8 @@ function projectRecurringMeetingsForRange({
   calCfg = null,
   filterUserId = null,
   filterWorkspaceId = null,
-  heldWsIds = []
+  heldWsIds = [],
+  records = {} // governance records, so that a renamed occurrence still counts as its series' meeting that day
 }) {
   const todayStr = getLocalDateStr();
   const effStart = rangeStart > todayStr ? rangeStart : todayStr;
@@ -1954,6 +2011,8 @@ function projectRecurringMeetingsForRange({
     const dStr = String(m.start_date_time || m.date || '').substring(0, 10);
     const tKey = String(m.title || '').trim().toLowerCase();
     if (dStr && tKey) existingKeys.add(`${dStr}__${tKey}`);
+    const seriesId = records[m.id]?.recurring_rule_id;
+    if (dStr && seriesId) existingKeys.add(`${dStr}__rule:${seriesId}`);
   });
 
   const projected = [];
@@ -2003,7 +2062,7 @@ function projectRecurringMeetingsForRange({
       if (offInfo.isOff && freq !== 'daily' && freq !== 'weekdays') {
         candDate = advanceToWorkingDay(candDate, calCfg);
       }
-      if (candDate <= rangeEnd && !(offInfo.isOff && (freq === 'daily' || freq === 'weekdays')) && !excludedSet.has(candDate) && !existingKeys.has(`${candDate}__${titleKey}`) && !emittedForRule.has(candDate)) {
+      if (candDate <= rangeEnd && !(offInfo.isOff && (freq === 'daily' || freq === 'weekdays')) && !excludedSet.has(candDate) && !existingKeys.has(`${candDate}__${titleKey}`) && !existingKeys.has(`${candDate}__rule:${rule.id}`) && !emittedForRule.has(candDate)) {
         emittedForRule.add(candDate);
         projected.push({
           id: `rec_${rule.id}_${candDate}`,
@@ -2268,12 +2327,8 @@ async function runAutomatedCronJobs(isManual = false) {
       const horizonDate = addDaysToDateStr(todayStr, rule.frequency === 'daily' ? 3 : 14);
       if (nextTargetDate > horizonDate) continue;
 
-      // Avoid duplicating if a meeting for this rule & date already exists
-      const [dupMt] = await pool.query(
-        'SELECT id FROM meetings WHERE title = ? AND DATE(start_date_time) = ? LIMIT 1',
-        [rule.title, nextTargetDate]
-      );
-      if (dupMt.length > 0) {
+      // Avoid duplicating if a meeting for this rule & date already exists, and don't bring back a deleted, cancelled or moved date
+      if ((rule.excluded_dates || []).includes(nextTargetDate) || await findSeriesOccurrenceId(rule, nextTargetDate, govStore)) {
         if (!rule.last_generated_date || rule.last_generated_date < nextTargetDate) {
           rule.last_generated_date = nextTargetDate;
           govModified = true;
@@ -2281,48 +2336,8 @@ async function runAutomatedCronJobs(isManual = false) {
         continue;
       }
 
-      if (true) {
-        const startDt = `${nextTargetDate} ${rule.start_time || '10:00'}:00`;
-        const endDt = `${nextTargetDate} ${rule.end_time || '11:00'}:00`;
-        const [insMt] = await pool.query(`
-          INSERT INTO meetings (workspace_id, user_id, title, start_date_time, end_date_time, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, NOW(), NOW())
-        `, [rule.workspace_id || 5, String(rule.creator_id || 1), rule.title, startDt, endDt]);
-
-        const newMeetingId = insMt.insertId;
-        const pUserIds = Array.isArray(rule.user_ids) ? [...new Set(rule.user_ids.map(Number).filter(Boolean))] : [];
-        if (pUserIds.length > 0) {
-          await pool.query('INSERT INTO meeting_user (meeting_id, user_id) VALUES ?', [pUserIds.map(uid => [newMeetingId, uid])]);
-        }
-
-        // Seed governance record for the newly spawned recurring meeting
-        const attendanceMap = {};
-        pUserIds.forEach(uid => { attendanceMap[uid] = { status: 'pending', note: '', updated_at: null }; });
-        const guestAttendanceMap = {};
-        const ruleGuests = Array.isArray(rule.guests) ? rule.guests : [];
-        ruleGuests.forEach(g => {
-          guestAttendanceMap[g.id] = { status: 'pending', note: '', updated_at: null };
-        });
-
-        govStore.records[newMeetingId] = {
-          meeting_id: newMeetingId,
-          scope: rule.scope || (pUserIds.length <= 2 ? 'individual' : 'team'),
-          is_recurring: true,
-          recurring_frequency: rule.frequency,
-          recurring_rule_id: rule.id,
-          status: 'scheduled',
-          attendance: attendanceMap,
-          guests: ruleGuests,
-          guest_attendance: guestAttendanceMap,
-          postponed_count: 0,
-          postponed_history: [],
-          day_before_reminder_sent: false,
-          mom_discussion: '',
-          mom_highlights: '',
-          mom_decisions: '',
-          mom_recorded_by: null,
-          mom_updated_at: null
-        };
+      {
+        const newMeetingId = await createSeriesOccurrence(rule, nextTargetDate, govStore);
 
         rule.last_generated_date = nextTargetDate;
         rule.completed_occurrences = Number(rule.completed_occurrences || 0) + 1;
@@ -6235,6 +6250,12 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       govStore.records[meetingId].recurring_frequency = matchedRule.frequency_label || matchedRule.frequency;
     }
 
+    // One occurrence moved to another date: keep the series from showing it again on the old date
+    if (matchedRule && rec.recurring_rule_id === matchedRule.id && finalDate !== origDate) {
+      matchedRule.excluded_dates = Array.isArray(matchedRule.excluded_dates) ? matchedRule.excluded_dates : [];
+      if (!matchedRule.excluded_dates.includes(origDate)) matchedRule.excluded_dates.push(origDate);
+    }
+
     if (update_recurring_series && matchedRule) {
       const oldRuleTitle = String(matchedRule.title || existing.title || '').trim().toLowerCase();
       matchedRule.title = finalTitle;
@@ -6647,6 +6668,46 @@ app.put('/api/meetings/:id/governance', authMiddleware, async (req, res) => {
 });
 
 // Toggle or Delete Recurring Meeting Rule (Admin / Super Admin Only)
+// Turns one auto-projected (green) calendar card into a saved meeting so it can be edited, postponed, cancelled or deleted
+let occurrenceQueue = Promise.resolve();
+app.post('/api/meetings/recurring/:ruleId/occurrence', authMiddleware, async (req, res) => {
+  const run = occurrenceQueue.then(async () => {
+    const date = String(req.body?.date || '');
+    const govStore = await getMeetingGovernanceStore();
+    const rule = govStore.recurringRules.find(r => r.id === req.params.ruleId && r.is_active);
+    if (!rule) return [404, { error: true, message: 'This repeating meeting no longer exists. Please refresh.' }];
+
+    const uid = Number(req.user.id);
+    const allowed = req.user.isAdminOrHasAllDataAccess || Number(rule.creator_id) === uid || (rule.user_ids || []).map(Number).includes(uid);
+    if (!allowed) return [403, { error: true, message: 'You are not part of this meeting.' }];
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(new Date(date + 'T12:00:00Z'))) {
+      return [400, { error: true, message: 'A valid date is required.' }];
+    }
+    const existingId = await findSeriesOccurrenceId(rule, date, govStore);
+    if (existingId) return [200, { error: false, id: existingId }];
+
+    const isSeriesDate = projectRecurringMeetingsForRange({
+      rules: [rule],
+      rangeStart: addDaysToDateStr(date, -10),
+      rangeEnd: date,
+      calCfg: await getHolidayCalendarConfig()
+    }).some(m => m.start_date_time.startsWith(date));
+    if (!isSeriesDate) return [400, { error: true, message: 'This meeting does not repeat on that date. Please refresh.' }];
+
+    const id = await createSeriesOccurrence(rule, date, govStore);
+    await saveMeetingGovernanceStore(govStore);
+    return [200, { error: false, id }];
+  });
+  occurrenceQueue = run.catch(() => {});
+  try {
+    const [status, body] = await run;
+    res.status(status).json(body);
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
 app.delete('/api/meetings/recurring/:ruleId', authMiddleware, async (req, res) => {
   if (!req.user.isStrictAdmin) {
     return res.status(403).json({ error: true, message: 'Only Super Admin or Admin can stop a recurring meeting rule.' });
@@ -8428,6 +8489,7 @@ app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
     const govStoreAvail = await getMeetingGovernanceStore();
     const projectedAvailMeetings = projectRecurringMeetingsForRange({
       rules: govStoreAvail.recurringRules || [],
+      records: govStoreAvail.records,
       rangeStart: dateStr,
       rangeEnd: dateStr,
       existingMeetings: meetings,
@@ -8698,6 +8760,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
     const govStoreCal = await getMeetingGovernanceStore();
     const projectedCalMeetings = projectRecurringMeetingsForRange({
       rules: govStoreCal.recurringRules || [],
+      records: govStoreCal.records,
       rangeStart,
       rangeEnd,
       existingMeetings: meetings,
