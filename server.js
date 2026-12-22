@@ -8283,6 +8283,41 @@ app.post('/api/breaks', authMiddleware, async (req, res) => {
   }
 });
 
+app.put('/api/breaks/:id', authMiddleware, async (req, res) => {
+  try {
+    const breakId = String(req.params.id);
+    const existing = (await readUserBreaks()).find(b => b.id === breakId);
+    if (!existing) return res.status(404).json({ error: true, message: 'Break not found' });
+    if (!canManageBreaksFor(req.user, existing.user_id)) {
+      return res.status(403).json({ error: true, message: 'You can only edit your own breaks.' });
+    }
+    const kind = req.body?.kind === 'recurring' ? 'recurring' : 'once';
+    const parsed = parseBreakInput(req.body, kind);
+    if (parsed.error) return res.status(400).json({ error: true, message: parsed.error });
+    if (kind === 'once' && parsed.value.date < getLocalDateStr()) {
+      return res.status(400).json({ error: true, message: 'Cannot move a break to a past date.' });
+    }
+
+    let problem = null;
+    await updateUserBreaks(all => {
+      if (!all.some(b => b.id === breakId)) {
+        problem = { status: 404, message: 'This break was removed or changed by someone else. Please reopen the list.' };
+        return all;
+      }
+      const otherRecurring = all.filter(b => b.id !== breakId && Number(b.user_id) === Number(existing.user_id) && b.kind === 'recurring').length;
+      if (kind === 'recurring' && otherRecurring >= 10) {
+        problem = { status: 400, message: 'A team member can have at most 10 regular breaks.' };
+        return all;
+      }
+      return all.map(b => (b.id === breakId ? { ...parsed.value, id: breakId, user_id: b.user_id } : b));
+    });
+    if (problem) return res.status(problem.status).json({ error: true, message: problem.message });
+    res.json({ error: false, message: 'Break updated' });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
 app.delete('/api/breaks/:id', authMiddleware, async (req, res) => {
   try {
     const breakId = String(req.params.id);

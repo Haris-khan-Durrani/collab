@@ -4071,14 +4071,14 @@
       <div class="p-6 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
         <div id="brk-user-wrap">
           <label for="brk-user" class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Team Member</label>
-          <select id="brk-user" onchange="loadBreaksModalList()" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs"></select>
+          <select id="brk-user" onchange="cancelBreakEdit(); loadBreaksModalList()" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs"></select>
         </div>
         <div>
           <div class="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Current &amp; Upcoming Breaks</div>
           <div id="brk-list" class="space-y-1.5"></div>
         </div>
         <form id="break-form" class="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-3">
-          <div class="font-semibold text-slate-700 dark:text-slate-300">Add a Break</div>
+          <div id="brk-form-title" class="font-semibold text-slate-700 dark:text-slate-300">Add a Break</div>
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label for="brk-label" class="block text-slate-500 mb-1">Name</label>
@@ -4110,6 +4110,7 @@
           </div>
           <div class="flex items-center justify-end gap-2">
             <button type="button" onclick="closeBreaksModal()" class="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium">Close</button>
+            <button type="button" id="brk-cancel-edit" onclick="cancelBreakEdit()" class="hidden px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium">Cancel Edit</button>
             <button type="submit" id="brk-submit" class="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold">Add Break</button>
           </div>
         </form>

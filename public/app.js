@@ -6401,6 +6401,9 @@ let breaksByWeek = {};
 let userModalBreaksReady = false;
 let userModalBreaksRequest = 0;
 let breaksModalRequest = 0;
+let breaksModalItems = [];
+let editingBreakId = null;
+let breaksModalDate = '';
 
 function canManageTeamBreaks() {
   return Boolean(state.user?.isAdminOrHasAllDataAccess) || userHasAnyPermission('edit_users');
@@ -6521,14 +6524,46 @@ window.openBreaksModal = function(userId = null, dateStr = null) {
     .filter(u => isManager || Number(u.id) === targetId)
     .map(u => `<option value="${u.id}" ${Number(u.id) === targetId ? 'selected' : ''}>${escapeHtml(`${u.first_name} ${u.last_name || ''}`.trim())}</option>`)
     .join('');
-  document.getElementById('break-form').reset();
-  const dateEl = document.getElementById('brk-date');
-  dateEl.min = today;
-  dateEl.value = dateStr && dateStr > today ? dateStr : today;
-  document.getElementById('brk-weekdays').innerHTML = breakWeekdayPickerHtml(defaultBreakWeekdays());
-  syncBreakKind();
+  breaksModalDate = dateStr && dateStr > today ? dateStr : today;
+  document.getElementById('brk-date').min = today;
+  cancelBreakEdit();
   loadBreaksModalList();
 };
+
+// Puts the form back to "Add a Break"
+window.cancelBreakEdit = function() {
+  document.getElementById('break-form').reset();
+  document.getElementById('brk-date').value = breaksModalDate;
+  document.getElementById('brk-weekdays').innerHTML = breakWeekdayPickerHtml(defaultBreakWeekdays());
+  setBreakFormMode(null);
+  syncBreakKind();
+};
+
+window.startBreakEdit = function(id) {
+  const b = breaksModalItems.find(x => x.id === id);
+  if (!b) return;
+  document.getElementById('brk-label').value = b.label;
+  document.getElementById('brk-kind').value = b.kind;
+  document.getElementById('brk-start').value = b.start_time;
+  document.getElementById('brk-end').value = b.end_time;
+  document.getElementById('brk-date').value = b.date || breaksModalDate;
+  document.getElementById('brk-weekdays').innerHTML = breakWeekdayPickerHtml(b.weekdays ? b.weekdays.map(Number) : defaultBreakWeekdays());
+  setBreakFormMode(id);
+  syncBreakKind();
+  document.getElementById('break-form').scrollIntoView({ block: 'nearest' });
+  document.getElementById('brk-label').focus();
+};
+
+function setBreakFormMode(id) {
+  editingBreakId = id;
+  document.getElementById('brk-form-title').textContent = id ? 'Edit Break' : 'Add a Break';
+  document.getElementById('brk-submit').textContent = id ? 'Save Changes' : 'Add Break';
+  document.getElementById('brk-cancel-edit').classList.toggle('hidden', !id);
+  document.querySelectorAll('#brk-list [data-break-id]').forEach(row => {
+    row.classList.toggle('ring-2', row.dataset.breakId === id);
+    row.classList.toggle('ring-blue-400', row.dataset.breakId === id);
+  });
+}
 
 window.closeBreaksModal = function() {
   document.getElementById('breaks-modal').classList.add('hidden');
@@ -6547,17 +6582,21 @@ window.loadBreaksModalList = async function() {
   try {
     const res = await apiFetch(`/api/breaks?user_id=${encodeURIComponent(document.getElementById('brk-user').value)}`);
     if (reqId !== breaksModalRequest) return;
+    breaksModalItems = res.breaks;
     list.innerHTML = res.breaks.map(b => {
       const when = b.kind === 'once'
         ? new Date(b.date + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
         : `Every ${BREAK_WEEKDAYS.filter(([d]) => (b.weekdays || []).includes(d)).map(([, n]) => n).join(', ')}`;
       return `
-        <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+        <div data-break-id="${escapeHtml(b.id)}" class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
           <div class="min-w-0">
             <div class="font-bold text-slate-800 dark:text-slate-100 truncate">☕ ${escapeHtml(b.label)}</div>
             <div class="text-[11px] text-slate-500">${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)} • ${when}</div>
           </div>
-          <button type="button" onclick="deleteBreak('${escapeHtml(b.id)}')" class="px-2 py-1 rounded text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0">Remove</button>
+          <div class="flex items-center gap-1 shrink-0">
+            <button type="button" onclick="startBreakEdit('${escapeHtml(b.id)}')" class="px-2 py-1 rounded text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40">Edit</button>
+            <button type="button" onclick="deleteBreak('${escapeHtml(b.id)}')" class="px-2 py-1 rounded text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40">Remove</button>
+          </div>
         </div>
       `;
     }).join('') || '<p class="text-slate-400">No breaks added yet.</p>';
@@ -6595,9 +6634,12 @@ async function submitBreakForm(e) {
   const btn = document.getElementById('brk-submit');
   btn.disabled = true;
   try {
-    const res = await apiFetch('/api/breaks', { method: 'POST', body: JSON.stringify(payload) });
+    const res = editingBreakId
+      ? await apiFetch(`/api/breaks/${encodeURIComponent(editingBreakId)}`, { method: 'PUT', body: JSON.stringify(payload) })
+      : await apiFetch('/api/breaks', { method: 'POST', body: JSON.stringify(payload) });
     showToast(res.message);
-    ['brk-label', 'brk-start', 'brk-end'].forEach(id => { document.getElementById(id).value = ''; });
+    if (editingBreakId) cancelBreakEdit();
+    else ['brk-label', 'brk-start', 'brk-end'].forEach(id => { document.getElementById(id).value = ''; });
     refreshAfterBreakChange();
   } catch (err) {
     showToast(err.message, 'error');
@@ -6611,6 +6653,7 @@ window.deleteBreak = async function(id) {
   try {
     const res = await apiFetch(`/api/breaks/${encodeURIComponent(id)}`, { method: 'DELETE' });
     showToast(res.message);
+    if (editingBreakId === id) cancelBreakEdit();
     refreshAfterBreakChange();
   } catch (err) {
     showToast(err.message, 'error');
