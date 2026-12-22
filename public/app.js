@@ -1921,14 +1921,128 @@ window.shiftWeeklyCalendar = function(days) {
   renderWeeklyMeetingsCalendar();
 };
 
+const CALENDAR_STATUS = {
+  now: ['Happening now', 'bg-emerald-500', 'text-emerald-700 dark:text-emerald-300'],
+  today: ['Today', 'bg-emerald-500', 'text-emerald-700 dark:text-emerald-300'],
+  upcoming: ['Upcoming', 'bg-slate-400', 'text-slate-600 dark:text-slate-300'],
+  needs_mom: ['MoM needed', 'bg-rose-500', 'text-rose-700 dark:text-rose-300'],
+  done: ['Done', 'bg-blue-500', 'text-blue-700 dark:text-blue-300'],
+  postponed: ['Postponed', 'bg-amber-500', 'text-amber-700 dark:text-amber-300'],
+  cancelled: ['Cancelled', 'bg-slate-500', 'text-slate-500 dark:text-slate-400'],
+  google: ['Google Calendar', 'bg-purple-500', 'text-purple-700 dark:text-purple-300']
+};
+
+function calendarStatusHtml(key) {
+  const [label, dot, text] = CALENDAR_STATUS[key];
+  return `<div class="flex items-center gap-1.5 text-[11px] font-semibold ${text}"><span class="w-2 h-2 rounded-full ${dot}"></span>${label}</div>`;
+}
+
+function getCalendarMeetingStatus(m) {
+  if (m.meeting_status === 'cancelled') return 'cancelled';
+  if (m.meeting_status === 'completed') return 'done';
+  const uae = getUaeNow();
+  const now = `${uae.dateStr} ${uae.hhmm}`;
+  const start = String(m.start_date_time).substring(0, 16);
+  if (String(m.end_date_time).substring(0, 16) <= now) return 'needs_mom';
+  if (start <= now) return 'now';
+  if (m.meeting_status === 'postponed' || Number(m.postponed_count) > 0) return 'postponed';
+  return start.startsWith(uae.dateStr) ? 'today' : 'upcoming';
+}
+
+// "9:15 – 9:45 AM"; accepts "HH:MM" or "YYYY-MM-DD HH:MM:SS"
+function formatTimeRange(start, end) {
+  const toTime = v => formatTime12h(String(v).split(' ').pop().substring(0, 5));
+  const s = toTime(start);
+  const e = toTime(end);
+  return `${s.slice(-2) === e.slice(-2) ? s.slice(0, -3) : s} – ${e}`;
+}
+
+// Runs an action from a calendar card. Without an id the card is a repeating meeting that isn't saved yet.
+window.runMeetingAction = function(btn, action, id, ruleId, dateStr) {
+  if (!id) return openAutoMeeting(btn, ruleId, dateStr, action);
+  if (action === 'open') return openMeetingMomModal(id);
+  if (action === 'edit') return openMeetingModal('team', id);
+  if (action === 'postpone') return openPostponeMeetingModal(id);
+  if (action === 'cancel') return openCancelMeetingModal(id);
+  return deleteMeeting(id);
+};
+
+let closeMeetingMenu = () => {};
+
+window.openMeetingMenu = function(event, btn, status, id, ruleId, dateStr) {
+  event.stopPropagation();
+  const wasOpen = btn.getAttribute('aria-expanded') === 'true';
+  closeMeetingMenu();
+  if (wasOpen) return;
+
+  const isOpenMeeting = status !== 'done' && status !== 'cancelled';
+  const items = [
+    id && status !== 'cancelled' && ['open', 'Attendance & MoM'],
+    status !== 'cancelled' && ['edit', 'Edit meeting'],
+    isOpenMeeting && ['postpone', 'Postpone'],
+    isOpenMeeting && ['cancel', 'Cancel meeting'],
+    ['delete', 'Delete']
+  ].filter(Boolean);
+
+  const menu = document.createElement('div');
+  menu.setAttribute('role', 'menu');
+  menu.className = 'fixed z-40 w-44 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 shadow-xl';
+  items.forEach(([action, label]) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.setAttribute('role', 'menuitem');
+    item.textContent = label;
+    item.className = `block w-full text-left px-3 py-2 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-700 focus:bg-slate-100 dark:focus:bg-slate-700 focus:outline-none ${action === 'delete' ? 'text-red-600 dark:text-red-400' : 'text-slate-700 dark:text-slate-200'}`;
+    item.addEventListener('click', () => {
+      closeMeetingMenu();
+      runMeetingAction(btn, action, id, ruleId, dateStr);
+    });
+    menu.appendChild(item);
+  });
+  document.body.appendChild(menu);
+  btn.setAttribute('aria-expanded', 'true');
+
+  // Below the button, or above it when there is no room; always inside the window
+  const r = btn.getBoundingClientRect();
+  const below = r.bottom + 4 + menu.offsetHeight <= window.innerHeight;
+  menu.style.top = `${below ? r.bottom + 4 : Math.max(8, r.top - 4 - menu.offsetHeight)}px`;
+  menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.firstChild.focus({ preventScroll: true });
+
+  const onOutside = e => { if (!menu.contains(e.target)) closeMeetingMenu(); };
+  const onScroll = () => closeMeetingMenu();
+  const onKey = e => {
+    const all = Array.from(menu.children);
+    const at = all.indexOf(document.activeElement);
+    if (e.key === 'Escape') { closeMeetingMenu(); btn.focus(); }
+    else if (e.key === 'Tab') closeMeetingMenu();
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      all[(at + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length].focus();
+    }
+  };
+  document.addEventListener('click', onOutside);
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', onScroll);
+  closeMeetingMenu = () => {
+    closeMeetingMenu = () => {};
+    menu.remove();
+    btn.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('click', onOutside);
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', onScroll);
+  };
+};
+
 function renderWeeklyMeetingsCalendar() {
+  closeMeetingMenu();
   const grid = document.getElementById('weekly-meetings-calendar-grid');
   if (!grid) return;
 
   const today = new Date();
   const todayStr = localDateStr(today);
-  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
-  const tomorrowStr = localDateStr(tomorrow);
 
   // Week starts Monday
   const base = new Date(today);
@@ -1942,6 +2056,8 @@ function renderWeeklyMeetingsCalendar() {
     days.push(d);
   }
   const fmt = d => d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+  document.getElementById('weekly-calendar-legend').innerHTML =
+    ['today', 'upcoming', 'needs_mom', 'done', 'postponed', 'google'].map(calendarStatusHtml).join('');
   const label = document.getElementById('weekly-calendar-range-label');
   if (label) label.textContent = `${fmt(days[0])} – ${fmt(days[6])} ${days[6].getFullYear()}`;
 
@@ -2074,104 +2190,55 @@ function renderWeeklyMeetingsCalendar() {
       .sort((a, b) => String(a.start_date_time).localeCompare(String(b.start_date_time)));
 
     const cards = dayMeetings.map(m => {
-      const st = formatTime12h(String(m.start_date_time).substring(11, 16));
-      const en = formatTime12h(String(m.end_date_time).substring(11, 16));
-      const hasMom = Boolean((m.mom_highlights || '').trim() || (m.mom_discussion || '').trim() && m.meeting_status === 'completed');
-      const isCompleted = m.meeting_status === 'completed';
-      const isCancelled = m.meeting_status === 'cancelled';
-      const isPostponed = m.meeting_status === 'postponed' || Number(m.postponed_count) > 0;
-      const isUpcoming = dStr > todayStr;
-
-      let cls = 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800';
-      let badge = '<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold">TODAY</span>';
-      if (isCancelled) {
-        cls = 'bg-red-50/70 dark:bg-red-950/25 border-red-200 dark:border-red-900 opacity-80';
-        badge = '<span class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-bold">🚫 CANCELLED</span>';
-      } else if (isCompleted) {
-        cls = 'bg-blue-50 dark:bg-blue-950/30 border-blue-300 dark:border-blue-800';
-        badge = '<span class="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-bold">✓ DONE</span>';
-      } else if (isPostponed) {
-        cls = 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800';
-        badge = '<span class="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[9px] font-bold">⏳ POSTPONED</span>';
-      } else if (isUpcoming) {
-        cls = 'bg-slate-100 dark:bg-slate-800/60 border-slate-300 dark:border-slate-600 opacity-80';
-        badge = `<span class="px-1.5 py-0.5 rounded bg-slate-400 text-white text-[9px] font-bold">UPCOMING</span>`;
-      } else if (isPast) {
-        cls = 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700';
-        badge = '<span class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[9px] font-bold">PENDING MoM</span>';
-      }
-
-      const reminderNote = (dStr === tomorrowStr && !isCompleted)
-        ? `<div class="text-[10px] font-semibold ${m.day_before_reminder_sent ? 'text-emerald-600' : 'text-slate-500'}">${m.day_before_reminder_sent ? '✉ Reminder sent to team & guests' : '⏰ Reminder goes out today'}</div>`
-        : (isUpcoming && !isCompleted ? `<div class="text-[10px] text-slate-500">⏰ Auto-reminder 1 day before</div>` : '');
-
-      const att = m.attendance_summary || {};
-      const attLine = (att.marked || att.guests_marked)
-        ? `<div class="text-[10px] font-semibold text-slate-600 dark:text-slate-300">👥 ${(att.present || 0) + (att.late || 0)}/${att.total || 0} team${att.guests_total ? ` • 🎟️ ${att.guests_present || 0}/${att.guests_total} guests` : ''}</div>`
-        : `<div class="text-[10px] text-slate-500">👥 ${(m.users || []).length} team${(m.guests || []).length ? ` • 🎟️ ${(m.guests || []).length} guests` : ''}</div>`;
+      const timeText = formatTimeRange(m.start_date_time, m.end_date_time);
 
       if (m.is_external_gcal) {
         const joinLink = m.meet_link || (/^https?:\/\//i.test(m.location || '') ? m.location : '');
         return `
-          <div class="p-2.5 rounded-lg border border-purple-300 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/30 space-y-1">
-            <div class="flex items-center justify-between gap-1">
-              <span class="font-mono text-[11px] font-bold text-purple-900 dark:text-purple-200">${m.is_all_day ? 'All Day' : `${st} – ${en}`}</span>
-              <span class="px-1.5 py-0.5 rounded bg-purple-600 text-white text-[9px] font-bold">📅 EXTERNAL</span>
-            </div>
-            <div class="text-xs font-bold leading-snug text-slate-900 dark:text-white">${escapeHtml(m.title)}</div>
-            ${m.location && !joinLink ? `<div class="text-[10px] text-purple-800 dark:text-purple-300 truncate">📍 ${escapeHtml(m.location)}</div>` : ''}
-            ${(m.attendees && m.attendees.length) ? `<div class="text-[10px] text-slate-500">👥 ${m.attendees.length} attendee(s)</div>` : ''}
-            <div class="flex flex-wrap gap-1 pt-1">
-              ${joinLink ? `<a href="${escapeHtml(joinLink)}" target="_blank" rel="noopener" class="px-2 py-1 rounded bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold">🔗 Join ↗</a>` : ''}
-              ${m.html_link ? `<a href="${escapeHtml(m.html_link)}" target="_blank" rel="noopener" class="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-purple-200 dark:border-purple-700 text-purple-700 dark:text-purple-300 text-[10px] font-semibold">Google Cal ↗</a>` : ''}
+          <div class="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/50 space-y-1.5">
+            ${calendarStatusHtml('google')}
+            <div class="text-[13px] font-bold leading-snug text-slate-900 dark:text-white">${escapeHtml(m.title)}</div>
+            <div class="text-xs text-slate-600 dark:text-slate-300">${m.is_all_day ? 'All day' : timeText}</div>
+            ${m.location && !joinLink ? `<div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">📍 ${escapeHtml(m.location)}</div>` : ''}
+            <div class="flex flex-wrap gap-1.5 pt-1">
+              ${joinLink ? `<a href="${escapeHtml(joinLink)}" target="_blank" rel="noopener" class="px-2.5 py-1.5 rounded-md bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-semibold">Join</a>` : ''}
+              ${m.html_link ? `<a href="${escapeHtml(m.html_link)}" target="_blank" rel="noopener" class="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-[11px] font-semibold">Open in Google</a>` : ''}
             </div>
           </div>
         `;
       }
 
-      if (m.is_projected) {
-        return `
-          <div class="p-2.5 rounded-lg border border-dashed border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-1">
-            <div class="flex items-center justify-between gap-1">
-              <span class="font-mono text-[11px] font-bold text-slate-700 dark:text-slate-200">${st} – ${en}</span>
-              <span class="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 text-[9px] font-bold">🔁 AUTO</span>
-            </div>
-            <div class="text-xs font-bold leading-snug text-slate-800 dark:text-slate-100">${escapeHtml(m.title)}</div>
-            <div class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">🔁 ${escapeHtml(m.recurring_frequency)} • Auto-aligned</div>
-            <div class="text-[10px] text-slate-500">👥 ${(m.users || []).length} team${(m.guests || []).length ? ` • 🎟️ ${(m.guests || []).length} guests` : ''}</div>
-            <div class="flex flex-wrap gap-1 pt-1">
-              ${[
-                ['edit', '✏️ Edit', 'Edit Meeting', 'flex-1 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-emerald-500'],
-                ['postpone', '⏳', 'Postpone / Reschedule', 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'],
-                ['cancel', '🚫', 'Cancel Meeting', 'bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 border-red-200 dark:border-red-800'],
-                ['delete', '🗑', 'Delete Meeting', 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-red-600 border-slate-200 dark:border-slate-700']
-              ].map(([action, text, title, btnCls]) =>
-                `<button type="button" onclick="openAutoMeeting(this, '${escapeHtml(m.recurring_rule_id)}', '${dStr}', '${action}')" title="${title}" aria-label="${title}" class="px-2 py-1.5 rounded-md border text-[10px] font-bold ${btnCls}">${text}</button>`
-              ).join('')}
-            </div>
-          </div>
-        `;
-      }
+      const status = getCalendarMeetingStatus(m);
+      const isCancelled = status === 'cancelled';
+      const att = m.attendance_summary || {};
+      const teamCount = (m.users || []).length;
+      const guestCount = (m.guests || []).length;
+      const people = att.marked
+        ? `${(att.present || 0) + (att.late || 0)} of ${att.total || 0} attended`
+        : `${teamCount} ${teamCount === 1 ? 'person' : 'people'}`;
+      const guestsText = guestCount
+        ? (att.guests_marked ? ` + ${att.guests_present || 0} of ${guestCount} guests` : ` + ${guestCount} guest${guestCount === 1 ? '' : 's'}`)
+        : '';
+      const ref = m.is_projected ? `null, '${escapeHtml(m.recurring_rule_id)}', '${dStr}'` : `${Number(m.id)}`;
+      const [mainAction, mainLabel] = isCancelled ? [] : status === 'done'
+        ? ['open', 'View MoM']
+        : (status === 'needs_mom' || status === 'now' ? ['open', 'Add MoM'] : ['edit', 'Edit']);
 
       return `
-        <div class="p-2.5 rounded-lg border ${cls} space-y-1">
-          <div class="flex items-center justify-between gap-1">
-            <span class="font-mono text-[11px] font-bold ${isUpcoming && !isPostponed ? 'text-slate-500' : 'text-slate-800 dark:text-slate-100'}">${st} – ${en}</span>
-            ${badge}
-          </div>
-          <button onclick="openMeetingMomModal(${m.id})" class="block text-left text-xs font-bold leading-snug ${isCancelled ? 'line-through text-red-700 dark:text-red-300' : (isUpcoming && !isPostponed ? 'text-slate-600 dark:text-slate-300' : 'text-slate-900 dark:text-white')} hover:text-emerald-600">
-            ${m.title}
-          </button>
-          ${isCancelled && m.cancelled_reason ? `<div class="text-[10px] text-red-600 dark:text-red-400 italic">Reason: ${escapeHtml(m.cancelled_reason)}</div>` : ''}
-          ${formatMeetingModeBadge(m.meeting_mode, m.meeting_mode_detail)}
-          ${m.is_recurring ? `<div class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">🔁 ${m.recurring_frequency}</div>` : ''}
-          ${attLine}
-          ${reminderNote}
-          <div class="flex gap-1 pt-1">
-            ${!isCancelled ? `<button onclick="openMeetingMomModal(${m.id})" class="flex-1 px-2 py-1.5 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-[10px] font-bold hover:border-emerald-500">📝 MoM</button>` : ''}
-            ${!isCompleted && !isCancelled ? `<button onclick="openPostponeMeetingModal(${m.id})" class="px-2 py-1.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10px] font-bold" title="Postpone / Reschedule">⏳</button>` : ''}
-            ${!isCompleted && !isCancelled ? `<button onclick="openCancelMeetingModal(${m.id})" class="px-2 py-1.5 rounded-md bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 border border-red-200 dark:border-red-800 text-[10px] font-bold" title="Cancel Meeting">🚫</button>` : ''}
-            <button onclick="deleteMeeting(${m.id})" class="px-2 py-1.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-slate-500 hover:text-red-600 border border-slate-200 dark:border-slate-700 hover:border-red-200 text-[10px] font-bold transition" title="Delete Meeting">🗑</button>
+        <div class="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/50 space-y-1.5">
+          ${calendarStatusHtml(status)}
+          <button type="button" onclick="runMeetingAction(this, '${m.is_projected ? 'edit' : 'open'}', ${ref})"
+            class="block w-full text-left text-[13px] font-bold leading-snug hover:underline ${isCancelled ? 'line-through text-slate-500 dark:text-slate-400' : 'text-slate-900 dark:text-white'}">${escapeHtml(m.title)}</button>
+          <div class="text-xs font-medium text-slate-700 dark:text-slate-200">${timeText}</div>
+          <div class="text-[11px] text-slate-500 dark:text-slate-400">${people}${guestsText}</div>
+          ${m.is_recurring && m.recurring_frequency ? `<div class="text-[11px] text-slate-500 dark:text-slate-400">Repeats: ${escapeHtml(String(m.recurring_frequency).replace(/^./, c => c.toUpperCase()))}</div>` : ''}
+          ${isCancelled && m.cancelled_reason ? `<div class="text-[11px] text-slate-500 dark:text-slate-400">Reason: ${escapeHtml(m.cancelled_reason)}</div>` : ''}
+          ${m.is_projected ? '' : formatMeetingModeBadge(m.meeting_mode, m.meeting_mode_detail)}
+          <div class="flex gap-1.5 pt-1">
+            ${mainAction ? `<button type="button" onclick="runMeetingAction(this, '${mainAction}', ${ref})" class="flex-1 px-2 py-1.5 rounded-md text-[11px] font-semibold ${status === 'needs_mom' || status === 'now'
+              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              : 'border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'}">${mainLabel}</button>` : ''}
+            <button type="button" onclick="openMeetingMenu(event, this, '${status}', ${ref})" aria-haspopup="menu" class="${mainAction ? '' : 'flex-1'} px-2 py-1.5 rounded-md border border-slate-300 dark:border-slate-600 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700">More</button>
           </div>
         </div>
       `;
@@ -2182,12 +2249,12 @@ function renderWeeklyMeetingsCalendar() {
         <div class="px-3 py-2 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between ${isToday ? 'bg-emerald-50 dark:bg-emerald-950/30' : (isPast ? 'bg-slate-50 dark:bg-slate-900/40' : '')}">
           <div>
             <div class="text-[10px] font-bold uppercase tracking-wider ${isToday ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'}">${d.toLocaleDateString('en-GB', { weekday: 'long' })}</div>
-            <div class="text-sm font-bold text-slate-900 dark:text-white">${fmt(d)}</div>
+            <div class="text-sm font-bold text-slate-900 dark:text-white">${fmt(d)}${isToday ? ' <span class="ml-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Today</span>' : ''}</div>
           </div>
-          <span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${dayMeetings.length ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-400'}">${dayMeetings.length}</span>
+          <span class="text-[11px] text-slate-500 dark:text-slate-400" title="Meetings on this day">${dayMeetings.length || ''}</span>
         </div>
         <div class="p-2 space-y-2 flex-1">
-          ${cards || `<button onclick="openMeetingModalForDate('${dStr}')" class="w-full h-full min-h-[60px] rounded-lg border border-dashed border-slate-200 dark:border-slate-700 text-[11px] text-slate-400 hover:text-emerald-600 hover:border-emerald-400">+ Add</button>`}
+          ${cards || `<button onclick="openMeetingModalForDate('${dStr}')" class="w-full h-full min-h-[60px] rounded-lg border border-dashed border-slate-200 dark:border-slate-700 text-[11px] text-slate-400 hover:text-emerald-600 hover:border-emerald-400">No meetings<br><span class="font-semibold">+ Add meeting</span></button>`}
           ${renderDayBreaksSummary(breakDays[dStr])}
         </div>
       </div>
@@ -2204,7 +2271,7 @@ window.openMeetingModalForDate = function(dateStr) {
 // ============================================================================
 // POSTPONE / RESCHEDULE MEETING
 // ============================================================================
-// Green AUTO cards are previews of a repeating meeting: save that date as a real meeting first, then open the chosen action
+// Later dates of a repeating meeting are only previews: save that date as a real meeting first, then open the chosen action
 window.openAutoMeeting = async function(btn, ruleId, dateStr, action) {
   const buttons = btn.parentElement.querySelectorAll('button');
   buttons.forEach(b => { b.disabled = true; });
@@ -6730,10 +6797,10 @@ function renderHrBreakBlock(b, dateStr, view) {
 function renderDayBreaksSummary(items) {
   if (!items || !items.length) return '';
   return `
-    <details class="rounded-lg bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-300">
-      <summary class="px-2 py-1.5 cursor-pointer font-bold">☕ ${items.length} break${items.length > 1 ? 's' : ''}</summary>
+    <details class="rounded-lg bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
+      <summary class="px-2.5 py-2 cursor-pointer font-semibold">☕ ${items.length} break${items.length > 1 ? 's' : ''}</summary>
       <div class="px-2 pb-2 space-y-1">
-        ${items.map(b => `<div><strong>${escapeHtml(b.user_name)}</strong>: ${escapeHtml(b.title)}<br><span class="font-mono">${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)}</span></div>`).join('')}
+        ${items.map(b => `<div><strong>${escapeHtml(b.user_name)}</strong><br>${escapeHtml(b.title)}, ${formatTimeRange(b.start_time, b.end_time)}</div>`).join('')}
       </div>
     </details>
   `;

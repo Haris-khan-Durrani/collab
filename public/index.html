@@ -1276,14 +1276,8 @@
                 <span id="weekly-calendar-range-label" class="ml-2 text-sm font-bold text-slate-900 dark:text-white"></span>
               </div>
 
-              <!-- Legend -->
-              <div class="flex flex-wrap items-center gap-3 text-[11px]">
-                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-500"></span> <strong>Today / Active</strong></span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-slate-400"></span> <strong class="text-slate-500">Upcoming This Week (Grey Preview • 1-Day Prior Auto-Reminder)</strong></span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-amber-500"></span> <strong>Postponed / Rescheduled</strong></span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-blue-600"></span> <strong>Completed + MoM</strong></span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-purple-600"></span> <strong>External Google Calendar</strong></span>
-              </div>
+              <!-- Status colors, filled by renderWeeklyMeetingsCalendar() -->
+              <div id="weekly-calendar-legend" class="flex flex-wrap items-center gap-x-4 gap-y-1.5"></div>
             </div>
 
             <!-- 7-Day Weekly Calendar Columns -->
