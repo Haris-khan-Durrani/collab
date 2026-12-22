@@ -1133,7 +1133,129 @@ function minsToHhmm(totalMins) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-async function findScheduleConflicts({ date, startTime, endTime, userIds = [], excludeMeetingId = null, bufferMinutes = 0 }) {
+// ==========================================
+// TEAM MEMBER BREAK TIMES
+// Stored in `settings` (variable = 'ceo_user_breaks')
+//   kind 'recurring' = repeats on the given weekdays (0 = Sunday); skipped on off-days & holidays
+//   kind 'once'      = a single date added manually from the calendar
+// ==========================================
+const BREAK_LABEL_MAX = 60;
+const BREAK_HISTORY_DAYS = 365; // one-day breaks older than this are dropped on the next save
+let breakWriteQueue = Promise.resolve();
+
+// Throws on a database or parse error, so that a failed read is never saved back as an empty list
+async function readUserBreaks() {
+  const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_user_breaks' LIMIT 1");
+  if (!rows.length || !rows[0].value) return [];
+  const parsed = JSON.parse(rows[0].value);
+  return Array.isArray(parsed.breaks) ? parsed.breaks : [];
+}
+
+// Runs read-change-save cycles one at a time so two people saving together don't overwrite each other
+function updateUserBreaks(mutator) {
+  const run = breakWriteQueue.then(async () => {
+    const cutoff = addDaysToDateStr(getLocalDateStr(), -BREAK_HISTORY_DAYS);
+    const next = mutator(await readUserBreaks()).filter(b => b.kind !== 'once' || b.date >= cutoff);
+    const jsonStr = JSON.stringify({ breaks: next });
+    const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_user_breaks' LIMIT 1");
+    if (rows.length) {
+      await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_user_breaks'", [jsonStr]);
+    } else {
+      await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_user_breaks', ?, NOW(), NOW())", [jsonStr]);
+    }
+    return next;
+  });
+  breakWriteQueue = run.catch(() => {});
+  return run;
+}
+
+// Returns { value } or { error }
+function parseBreakInput(raw, kind) {
+  const label = String(raw?.label || '').trim().substring(0, BREAK_LABEL_MAX) || 'Break';
+  const start_time = String(raw?.start_time || '').substring(0, 5);
+  const end_time = String(raw?.end_time || '').substring(0, 5);
+  const isTime = t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+  if (!isTime(start_time) || !isTime(end_time)) return { error: `Break "${label}": start and end time are required.` };
+  if (end_time <= start_time) return { error: `Break "${label}": end time must be after start time.` };
+
+  const value = {
+    id: `brk_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+    kind,
+    label,
+    start_time,
+    end_time
+  };
+  if (kind === 'once') {
+    const date = String(raw?.date || '');
+    const dt = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(date + 'T12:00:00Z') : null;
+    if (!dt || isNaN(dt) || dt.toISOString().substring(0, 10) !== date) return { error: `Break "${label}": a valid date is required.` };
+    value.date = date;
+  } else {
+    const weekdays = [...new Set((Array.isArray(raw?.weekdays) ? raw.weekdays : []).map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))].sort();
+    if (!weekdays.length) return { error: `Break "${label}": choose at least one weekday.` };
+    value.weekdays = weekdays;
+  }
+  return { value };
+}
+
+function parseRecurringBreakList(list) {
+  if (!Array.isArray(list)) return { error: 'Break times must be a list.' };
+  if (list.length > 10) return { error: 'A team member can have at most 10 regular breaks.' };
+  const values = [];
+  for (const raw of list) {
+    const parsed = parseBreakInput(raw, 'recurring');
+    if (parsed.error) return parsed;
+    values.push(parsed.value);
+  }
+  return { values };
+}
+
+// Replaces the weekly breaks of one user; one-day breaks are kept
+function saveRecurringBreaks(userId, values) {
+  return updateUserBreaks(all => [
+    ...all.filter(b => !(Number(b.user_id) === Number(userId) && b.kind === 'recurring')),
+    ...values.map(v => ({ ...v, user_id: Number(userId) }))
+  ]);
+}
+
+function canManageBreaksFor(viewer, userId) {
+  return Number(viewer?.id) === Number(userId) ||
+    Boolean(viewer?.isAdminOrHasAllDataAccess || viewer?.permissions?.includes('edit_users'));
+}
+
+// Breaks of one user on one date. The break's name is shown only to that user and to managers.
+function getBreaksOnDate(allBreaks, userId, dateStr, calCfg, viewer) {
+  const dow = new Date(dateStr + 'T12:00:00Z').getUTCDay();
+  const isOff = getOffDayInfo(dateStr, calCfg).isOff;
+  const showName = canManageBreaksFor(viewer, userId);
+  return allBreaks
+    .filter(b => Number(b.user_id) === Number(userId) &&
+      (b.kind === 'once' ? b.date === dateStr : (!isOff && (b.weekdays || []).includes(dow))))
+    .map(b => ({
+      type: 'break',
+      id: b.id,
+      kind: b.kind,
+      title: showName ? b.label : 'On break',
+      start_time: b.start_time,
+      end_time: b.end_time
+    }))
+    .sort((a, b) => a.start_time.localeCompare(b.start_time));
+}
+
+// Break minutes inside the 9 AM – 7 PM working day that aren't already booked
+function countFreeBreakMinutes(breaks, bookedRanges) {
+  const mins = new Set();
+  breaks.forEach(b => {
+    const end = Math.min(19 * 60, hhmmToMins(b.end_time));
+    for (let m = Math.max(9 * 60, hhmmToMins(b.start_time)); m < end; m++) mins.add(m);
+  });
+  bookedRanges.forEach(([st, en]) => {
+    for (let m = hhmmToMins(st); m < hhmmToMins(en); m++) mins.delete(m);
+  });
+  return mins.size;
+}
+
+async function findScheduleConflicts({ date, startTime, endTime, userIds = [], excludeMeetingId = null, bufferMinutes = 0, viewer = null }) {
   const uids = [...new Set((userIds || []).map(Number).filter(Boolean))];
   if (!date || !startTime || !endTime || uids.length === 0) return [];
   const reqStart = hhmmToMins(startTime) - (Number(bufferMinutes) || 0);
@@ -1193,7 +1315,96 @@ async function findScheduleConflicts({ date, startTime, endTime, userIds = [], e
     }
   });
 
+  // Breaks count from their exact start to end; the meeting buffer applies only between bookings
+  const allBreaks = await readUserBreaks();
+  if (allBreaks.length) {
+    const calCfg = await getHolidayCalendarConfig();
+    const breakStart = hhmmToMins(startTime);
+    const breakEnd = hhmmToMins(endTime);
+    uids.forEach(uid => {
+      getBreaksOnDate(allBreaks, uid, String(date).substring(0, 10), calCfg, viewer).forEach(b => {
+        if (hhmmToMins(b.start_time) < breakEnd && hhmmToMins(b.end_time) > breakStart) {
+          conflicts.push({
+            user_id: uid,
+            user_name: userMap[uid]?.name || `User #${uid}`,
+            type: 'break',
+            title: b.title,
+            start_time: b.start_time,
+            end_time: b.end_time
+          });
+        }
+      });
+    });
+  }
+
   return conflicts;
+}
+
+const SERIES_BREAK_CHECK_DAYS = 60; // how far ahead a repeating meeting is checked against breaks
+
+// Break overlaps for a list of { date, start_time, end_time } meeting slots
+async function findBreakConflicts({ slots, userIds, calCfg, viewer }) {
+  const uids = [...new Set((userIds || []).map(Number).filter(Boolean))];
+  if (!slots.length || !uids.length) return [];
+  const allBreaks = (await readUserBreaks()).filter(b => uids.includes(Number(b.user_id)));
+  if (!allBreaks.length) return [];
+  const [users] = await pool.query('SELECT id, first_name, last_name FROM users WHERE id IN (?)', [uids]);
+  return slots.flatMap(slot => users.flatMap(u =>
+    getBreaksOnDate(allBreaks, u.id, slot.date, calCfg, viewer)
+      .filter(b => hhmmToMins(b.start_time) < hhmmToMins(slot.end_time) && hhmmToMins(b.end_time) > hhmmToMins(slot.start_time))
+      .map(b => ({
+        user_id: Number(u.id),
+        user_name: `${u.first_name} ${u.last_name || ''}`.trim(),
+        type: 'break',
+        title: b.title,
+        date: slot.date,
+        start_time: b.start_time,
+        end_time: b.end_time
+      }))
+  ));
+}
+
+// Upcoming dates of a repeating meeting rule, leaving out skipDate (that one is checked on its own)
+function getUpcomingSeriesSlots(rule, calCfg, skipDate) {
+  const today = getLocalDateStr();
+  const from = rule.starts_from > today ? rule.starts_from : today;
+  return projectRecurringMeetingsForRange({
+    rules: [{ ...rule, id: rule.id || 'preview', is_active: true }],
+    rangeStart: from,
+    rangeEnd: addDaysToDateStr(from, SERIES_BREAK_CHECK_DAYS),
+    calCfg
+  })
+    .map(m => ({ date: m.start_date_time.substring(0, 10), start_time: m.start_time, end_time: m.end_time }))
+    .filter(slot => slot.date !== skipDate);
+}
+
+// Returns the 409 body when breaks are in the way, or null when the save may go ahead.
+// Lock off: anyone can continue after confirming. Lock on: only an admin can.
+function getBreakConflictResponse(conflicts, { calCfg, user, confirmed }) {
+  if (!conflicts.length) return null;
+  const canContinue = !calCfg.prevent_double_booking || Boolean(user.isStrictAdmin);
+  if (confirmed && canContinue) return null;
+
+  // One line per person and break, with the dates it falls on
+  const groups = new Map();
+  conflicts.forEach(c => {
+    const key = `${c.user_id}|${c.title}|${c.start_time}|${c.end_time}`;
+    if (!groups.has(key)) groups.set(key, { ...c, dates: [] });
+    groups.get(key).dates.push(c.date);
+  });
+  const lines = [...groups.values()].map(g =>
+    `${g.user_name}: ${g.title} (${formatTime12h(g.start_time)} – ${formatTime12h(g.end_time)}) on ${g.dates.slice(0, 3).join(', ')}${g.dates.length > 3 ? ` and ${g.dates.length - 3} more date(s)` : ''}`
+  );
+  const shown = lines.slice(0, 5);
+  if (lines.length > 5) shown.push(`…and ${lines.length - 5} more`);
+  return {
+    error: true,
+    code: 'BREAK_CONFLICT',
+    can_continue: canContinue,
+    conflicts,
+    lines: shown,
+    message: `This time overlaps a break — ${shown.join('; ')}.${canContinue ? '' : ' Please choose another time.'}`
+  };
 }
 
 async function getHeldWorkspaceIds() {
@@ -5010,7 +5221,8 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
       generate_future_weeks = 4, // Auto-populate next N occurrences on the weekly calendar
       agenda_notes = '',
       send_email_notification = true,
-      allow_conflict_override = false
+      allow_conflict_override = false,
+      confirm_break_conflict = false
     } = req.body;
 
     if (!title || !meeting_date || !start_time || !end_time) {
@@ -5046,7 +5258,8 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
         startTime: start_time,
         endTime: end_time,
         userIds: finalUserIds,
-        bufferMinutes: conflictCalCfg.meeting_buffer_minutes || 0
+        bufferMinutes: conflictCalCfg.meeting_buffer_minutes || 0,
+        viewer: req.user
       });
       if (conflicts.length > 0) {
         await conn.rollback();
@@ -5057,6 +5270,28 @@ app.post('/api/meetings', authMiddleware, async (req, res) => {
           conflicts,
           message: `Scheduling conflict blocked: ${summaryStr}. Click "Suggest Free Slot" or adjust attendees.`
         });
+      }
+    }
+
+    // The first date is checked above; also check the later dates of a repeating meeting
+    if (is_recurring) {
+      const seriesBreaks = getBreakConflictResponse(await findBreakConflicts({
+        slots: getUpcomingSeriesSlots({
+          frequency: recurring_frequency || 'weekly',
+          interval_count: recurring_interval,
+          interval_unit: recurring_unit,
+          weekdays: recurring_weekdays,
+          start_time,
+          end_time,
+          starts_from: meeting_date
+        }, conflictCalCfg, meeting_date),
+        userIds: finalUserIds,
+        calCfg: conflictCalCfg,
+        viewer: req.user
+      }), { calCfg: conflictCalCfg, user: req.user, confirmed: confirm_break_conflict });
+      if (seriesBreaks) {
+        await conn.rollback();
+        return res.status(409).json(seriesBreaks);
       }
     }
 
@@ -5432,7 +5667,8 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
       new_start_time,
       new_end_time,
       reason = '',
-      send_email_notification = true
+      send_email_notification = true,
+      confirm_break_conflict = false
     } = req.body;
 
     if (!new_date || !new_start_time || !new_end_time) {
@@ -5446,6 +5682,16 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
     const mt = mRows[0];
     const oldStart = String(mt.start_date_time);
     const oldEnd = String(mt.end_date_time);
+
+    const postponeCalCfg = await getHolidayCalendarConfig();
+    const [postponeUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [meetingId]);
+    const postponeBreaks = getBreakConflictResponse(await findBreakConflicts({
+      slots: [{ date: String(new_date).substring(0, 10), start_time: new_start_time, end_time: new_end_time }],
+      userIds: postponeUsers.map(r => r.user_id),
+      calCfg: postponeCalCfg,
+      viewer: req.user
+    }), { calCfg: postponeCalCfg, user: req.user, confirmed: confirm_break_conflict });
+    if (postponeBreaks) return res.status(409).json(postponeBreaks);
 
     const newStartDt = `${new_date} ${new_start_time}:00`;
     const newEndDt = `${new_date} ${new_end_time}:00`;
@@ -5758,7 +6004,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       guests,
       notify_mode = 'none', // 'none' | 'new_only' | 'all'
       update_recurring_series = false,
-      allow_conflict_override = false
+      allow_conflict_override = false,
+      confirm_break_conflict = false
     } = req.body;
 
     const finalTitle = (title && title.trim()) ? title.trim() : existing.title;
@@ -5782,7 +6029,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
         endTime: finalEnd,
         userIds: editCheckUsers,
         excludeMeetingId: meetingId,
-        bufferMinutes: editCalCfg.meeting_buffer_minutes || 0
+        bufferMinutes: editCalCfg.meeting_buffer_minutes || 0,
+        viewer: req.user
       });
       if (conflicts.length > 0) {
         await conn.rollback();
@@ -5793,6 +6041,56 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
           conflicts,
           message: `Scheduling conflict blocked: ${summaryStr}. Click "Suggest Free Slot" or adjust attendees.`
         });
+      }
+    }
+
+    // Check the later dates too, but only when this edit changes the series' time, days or adds people
+    if (is_recurring || update_recurring_series) {
+      const seriesStore = await getMeetingGovernanceStore();
+      const seriesRuleId = seriesStore.records[meetingId]?.recurring_rule_id;
+      const currentRule = seriesStore.recurringRules.find(r =>
+        (seriesRuleId && r.id === seriesRuleId) ||
+        (r.is_active && String(r.title || '').trim().toLowerCase() === String(existing.title || '').trim().toLowerCase())
+      );
+      if (is_recurring || currentRule) {
+        const appliesToSeries = !currentRule || update_recurring_series;
+        const [currentUsers] = await conn.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [meetingId]);
+        const nextUsers = Array.isArray(user_ids) ? editCheckUsers : currentUsers.map(r => Number(r.user_id));
+        const nextRule = {
+          starts_from: finalDate,
+          ...currentRule,
+          ...(is_recurring ? {
+            frequency: recurring_frequency || currentRule?.frequency || 'weekly',
+            interval_count: recurring_interval ?? currentRule?.interval_count,
+            interval_unit: recurring_unit ?? currentRule?.interval_unit,
+            weekdays: recurring_weekdays ?? currentRule?.weekdays
+          } : {}),
+          ...(appliesToSeries ? {
+            start_time: finalStart.substring(0, 5),
+            end_time: finalEnd.substring(0, 5),
+            user_ids: nextUsers
+          } : {})
+        };
+        const slotKey = r => JSON.stringify([
+          r.frequency || 'weekly',
+          r.frequency === 'custom' ? [Number(r.interval_count) || 1, r.interval_unit || 'weeks'] : null,
+          r.frequency === 'weekdays' ? normalizeWeekdays(r.weekdays) : null,
+          String(r.start_time).substring(0, 5),
+          String(r.end_time).substring(0, 5)
+        ]);
+        const ruleUsers = (currentRule?.user_ids || []).map(Number);
+        const scheduleChanged = !currentRule || slotKey(currentRule) !== slotKey(nextRule);
+        const usersToCheck = (nextRule.user_ids || []).map(Number).filter(id => scheduleChanged || !ruleUsers.includes(id));
+        const seriesBreaks = getBreakConflictResponse(await findBreakConflicts({
+          slots: getUpcomingSeriesSlots(nextRule, editCalCfg, finalDate),
+          userIds: usersToCheck,
+          calCfg: editCalCfg,
+          viewer: req.user
+        }), { calCfg: editCalCfg, user: req.user, confirmed: confirm_break_conflict });
+        if (seriesBreaks) {
+          await conn.rollback();
+          return res.status(409).json(seriesBreaks);
+        }
       }
     }
 
@@ -6902,6 +7200,9 @@ app.post('/api/users', authMiddleware, async (req, res) => {
     return res.status(403).json({ error: true, message: 'You do not have permission to create users.' });
   }
 
+  const newBreaks = req.body.breaks === undefined ? null : parseRecurringBreakList(req.body.breaks);
+  if (newBreaks?.error) return res.status(400).json({ error: true, message: newBreaks.error });
+
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -6959,6 +7260,16 @@ app.post('/api/users', authMiddleware, async (req, res) => {
 
     await conn.commit();
 
+    let breakWarning = '';
+    if (newBreaks?.values.length) {
+      try {
+        await saveRecurringBreaks(newUserId, newBreaks.values);
+      } catch (breakErr) {
+        console.error('[Save Breaks Error]:', breakErr);
+        breakWarning = ' Break times could not be saved — please edit the member and add them again.';
+      }
+    }
+
     // Send Welcome & Login Credentials Email to the newly added user
     let emailSent = false;
     try {
@@ -7008,9 +7319,9 @@ app.post('/api/users', authMiddleware, async (req, res) => {
     res.json({
       error: false,
       emailSent,
-      message: emailSent
+      message: (emailSent
         ? `User created & welcome email sent to ${email.trim()}`
-        : 'User created (SMTP email not sent — check Email Settings)',
+        : 'User created (SMTP email not sent — check Email Settings)') + breakWarning,
       id: newUserId
     });
   } catch (err) {
@@ -7027,6 +7338,9 @@ app.put('/api/users/:id', authMiddleware, async (req, res) => {
   if (!canEdit) {
     return res.status(403).json({ error: true, message: 'You do not have permission to edit users.' });
   }
+
+  const newBreaks = req.body.breaks === undefined ? null : parseRecurringBreakList(req.body.breaks);
+  if (newBreaks?.error) return res.status(400).json({ error: true, message: newBreaks.error });
 
   const targetUserId = Number(req.params.id);
   const conn = await pool.getConnection();
@@ -7071,7 +7385,17 @@ app.put('/api/users/:id', authMiddleware, async (req, res) => {
     }
 
     await conn.commit();
-    res.json({ error: false, message: 'User updated successfully' });
+
+    let breakWarning = '';
+    if (newBreaks) {
+      try {
+        await saveRecurringBreaks(targetUserId, newBreaks.values);
+      } catch (breakErr) {
+        console.error('[Save Breaks Error]:', breakErr);
+        breakWarning = ', but break times could not be saved — please try again';
+      }
+    }
+    res.json({ error: false, message: `User updated successfully${breakWarning}` });
   } catch (err) {
     console.error('[DB Transaction Error]:', err);
     await conn.rollback();
@@ -7908,6 +8232,108 @@ app.get('/api/schedule/external-events', authMiddleware, async (req, res) => {
   }
 });
 
+// ==========================================
+// TEAM MEMBER BREAKS (Regular weekly breaks + manual one-day breaks)
+// ==========================================
+app.get('/api/breaks', authMiddleware, async (req, res) => {
+  try {
+    const userId = Number(req.query.user_id || req.user.id);
+    if (!canManageBreaksFor(req.user, userId)) {
+      return res.status(403).json({ error: true, message: 'You can only view your own breaks.' });
+    }
+    const today = getLocalDateStr();
+    const breaks = (await readUserBreaks())
+      .filter(b => Number(b.user_id) === userId && (b.kind === 'recurring' || b.date >= today))
+      .sort((a, b) => a.kind === b.kind
+        ? `${a.date || ''}${a.start_time}`.localeCompare(`${b.date || ''}${b.start_time}`)
+        : (a.kind === 'recurring' ? -1 : 1));
+    res.json({ error: false, breaks });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.post('/api/breaks', authMiddleware, async (req, res) => {
+  try {
+    const userId = Number(req.body?.user_id || req.user.id);
+    if (!canManageBreaksFor(req.user, userId)) {
+      return res.status(403).json({ error: true, message: 'You can only add breaks for yourself.' });
+    }
+    const kind = req.body?.kind === 'recurring' ? 'recurring' : 'once';
+    const parsed = parseBreakInput(req.body, kind);
+    if (parsed.error) return res.status(400).json({ error: true, message: parsed.error });
+    if (kind === 'once' && parsed.value.date < getLocalDateStr()) {
+      return res.status(400).json({ error: true, message: 'Cannot add a break on a past date.' });
+    }
+    const [[target]] = await pool.query('SELECT id FROM users WHERE id = ? LIMIT 1', [userId]);
+    if (!target) return res.status(404).json({ error: true, message: 'User not found' });
+
+    let limitReached = false;
+    await updateUserBreaks(all => {
+      limitReached = kind === 'recurring' &&
+        all.filter(b => Number(b.user_id) === userId && b.kind === 'recurring').length >= 10;
+      return limitReached ? all : [...all, { ...parsed.value, user_id: userId }];
+    });
+    if (limitReached) {
+      return res.status(400).json({ error: true, message: 'A team member can have at most 10 regular breaks.' });
+    }
+    res.json({ error: false, message: 'Break added', id: parsed.value.id });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+app.delete('/api/breaks/:id', authMiddleware, async (req, res) => {
+  try {
+    const breakId = String(req.params.id);
+    const existing = (await readUserBreaks()).find(b => b.id === breakId);
+    if (!existing) return res.status(404).json({ error: true, message: 'Break not found' });
+    if (!canManageBreaksFor(req.user, existing.user_id)) {
+      return res.status(403).json({ error: true, message: 'You can only remove your own breaks.' });
+    }
+    await updateUserBreaks(all => all.filter(b => b.id !== breakId));
+    res.json({ error: false, message: 'Break removed' });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// Breaks per day for the weekly meeting calendar: managers see the whole team, others only themselves
+app.get('/api/schedule/breaks', authMiddleware, async (req, res) => {
+  try {
+    const isDate = d => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+    const start = isDate(req.query.start) ? req.query.start : getLocalDateStr();
+    const end = isDate(req.query.end) ? req.query.end : addDaysToDateStr(start, 6);
+    const workspaceId = (req.query.workspace_id && req.query.workspace_id !== 'all') ? Number(req.query.workspace_id) : null;
+    const seesTeam = Boolean(req.user.isAdminOrHasAllDataAccess || req.user.permissions.includes('edit_users'));
+
+    const allBreaks = await readUserBreaks();
+    const ids = [...new Set(allBreaks.map(b => Number(b.user_id)))].filter(id => seesTeam || id === Number(req.user.id));
+    if (!ids.length) return res.json({ error: false, days: {} });
+
+    const [users] = await pool.query(`
+      SELECT u.id, u.first_name, u.last_name FROM users u
+      WHERE u.status = 1 AND u.id IN (?)
+        ${workspaceId ? 'AND u.id IN (SELECT user_id FROM user_workspace WHERE workspace_id = ?)' : ''}
+      ORDER BY u.first_name ASC
+    `, workspaceId ? [ids, workspaceId] : [ids]);
+
+    const calCfg = await getHolidayCalendarConfig();
+    const days = {};
+    for (let i = 0; i < 31; i++) {
+      const dStr = addDaysToDateStr(start, i);
+      if (dStr > end) break;
+      const items = users.flatMap(u => getBreaksOnDate(allBreaks, u.id, dStr, calCfg, req.user)
+        .map(b => ({ ...b, user_id: Number(u.id), user_name: `${u.first_name} ${u.last_name || ''}`.trim() })));
+      if (items.length) days[dStr] = items.sort((a, b) => a.start_time.localeCompare(b.start_time));
+    }
+    res.json({ error: false, days });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
+// ==========================================
 // TEAM AVAILABILITY (FREE / BOOKED) & LIVE ICS FEED
 // ==========================================
 app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
@@ -7975,6 +8401,7 @@ app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
       heldWsIds
     });
     const allAvailMeetings = [...meetings, ...projectedAvailMeetings];
+    const allBreaks = await readUserBreaks();
 
     const schedule = users.map(u => {
       const uid = Number(u.id);
@@ -8037,6 +8464,8 @@ app.get('/api/schedule/availability', authMiddleware, async (req, res) => {
           });
         }
       });
+
+      blocks.push(...getBreaksOnDate(allBreaks, uid, dateStr, calCfg, req.user));
 
       blocks.sort((a, b) => a.start_time.localeCompare(b.start_time));
       return {
@@ -8101,7 +8530,8 @@ app.post('/api/schedule/suggest-slot', authMiddleware, async (req, res) => {
           endTime: eStr,
           userIds: uids,
           excludeMeetingId: exclude_meeting_id,
-          bufferMinutes: buffer
+          bufferMinutes: buffer,
+          viewer: req.user
         });
         if (conflicts.length === 0) {
           return res.json({
@@ -8272,6 +8702,8 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
       role: userRow.role_names || 'Team Member'
     };
 
+    const allBreaks = await readUserBreaks();
+
     // Index items by date string for O(1) lookup across day / week / month / year
     const meetingsByDate = {};
     allMeetingsForCal.forEach(m => {
@@ -8303,6 +8735,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
       let totalMeetings = 0;
       let totalTasks = 0;
       let totalBookedMins = 0;
+      let totalBreakMins = 0;
       let totalWorkDays = 0;
       let totalLeaveDays = 0;
 
@@ -8316,6 +8749,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
         let mLeaveDays = 0;
         let mHolidays = 0;
         let mBusyDays = 0;
+        let mBreakMins = 0;
 
         for (let day = 1; day <= daysInMo; day++) {
           const dStr = `${yr}-${String(mIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -8338,17 +8772,24 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
             mBookedMins += Math.max(15, hhmmToMins(String(t.end_time).substring(0, 5)) - hhmmToMins(String(t.start_time).substring(0, 5)));
           });
           mDueTasks += dD.length;
+          if (!lv && !off.isOff) {
+            mBreakMins += countFreeBreakMinutes(getBreaksOnDate(allBreaks, targetUserId, dStr, calCfg, req.user), [
+              ...dM.map(m => [String(m.start_date_time).substring(11, 16), String(m.end_date_time).substring(11, 16)]),
+              ...dS.map(t => [String(t.start_time).substring(0, 5), String(t.end_time).substring(0, 5)])
+            ]);
+          }
         }
 
         totalMeetings += mMeetings;
         totalTasks += mTasks;
         totalBookedMins += mBookedMins;
+        totalBreakMins += mBreakMins;
         totalWorkDays += mWorkDays;
         totalLeaveDays += mLeaveDays;
 
         const mWorkHrs = mWorkDays * 10;
         const mBookedHrs = Math.round((mBookedMins / 60) * 10) / 10;
-        const mFreeHrs = Math.max(0, Math.round((mWorkHrs - mBookedHrs) * 10) / 10);
+        const mFreeHrs = Math.max(0, Math.round((mWorkHrs - mBookedHrs - mBreakMins / 60) * 10) / 10);
         const mUtil = mWorkHrs > 0 ? Math.min(100, Math.round((mBookedHrs / mWorkHrs) * 100)) : 0;
 
         months.push({
@@ -8369,7 +8810,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
 
       const yrWorkHrs = totalWorkDays * 10;
       const yrBookedHrs = Math.round((totalBookedMins / 60) * 10) / 10;
-      const yrFreeHrs = Math.max(0, Math.round((yrWorkHrs - yrBookedHrs) * 10) / 10);
+      const yrFreeHrs = Math.max(0, Math.round((yrWorkHrs - yrBookedHrs - totalBreakMins / 60) * 10) / 10);
       return res.json({
         error: false,
         view: 'yearly',
@@ -8394,6 +8835,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
     let totalMeetings = 0;
     let totalTasks = 0;
     let bookedMinutes = 0;
+    let breakMinutes = 0;
     let workingDaysCount = 0;
     let leaveDaysCount = 0;
 
@@ -8457,6 +8899,12 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
           completion: Number(t.completion_percentage || 0)
         }));
 
+      if (!leaveObj) {
+        const dayBreaks = getBreaksOnDate(allBreaks, targetUserId, dStr, calCfg, req.user);
+        if (!offInfo.isOff) breakMinutes += countFreeBreakMinutes(dayBreaks, dayBlocks.map(b => [b.start_time, b.end_time]));
+        dayBlocks.push(...dayBreaks);
+      }
+
       if (leaveObj) leaveDaysCount++;
       else if (!offInfo.isOff) workingDaysCount++;
 
@@ -8474,7 +8922,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
 
     const totalWorkHours = workingDaysCount * 10;
     const bookedHours = Math.round((bookedMinutes / 60) * 10) / 10;
-    const freeHours = Math.max(0, Math.round((totalWorkHours - bookedHours) * 10) / 10);
+    const freeHours = Math.max(0, Math.round((totalWorkHours - bookedHours - breakMinutes / 60) * 10) / 10);
     const utilizationPct = totalWorkHours > 0 ? Math.min(100, Math.round((bookedHours / totalWorkHours) * 100)) : 0;
 
     res.json({
@@ -8483,6 +8931,7 @@ app.get('/api/schedule/user-calendar', authMiddleware, async (req, res) => {
       weekStart: rangeStart,
       weekEnd: rangeEnd,
       user: userPayload,
+      canManageBreaks: canManageBreaksFor(req.user, targetUserId),
       summary: {
         totalMeetings,
         totalTasks,

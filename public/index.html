@@ -1218,6 +1218,7 @@
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-600"></span> <strong>Meeting</strong></span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-blue-600"></span> <strong>Time-Slot Task</strong></span>
                 <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-purple-600"></span> <strong>Google Calendar Busy</strong></span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-slate-500"></span> <strong>Break</strong></span>
               </div>
             </div>
 
@@ -1271,6 +1272,7 @@
                 <button type="button" onclick="shiftWeeklyCalendar(7)" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">
                   Next Week →
                 </button>
+                <button type="button" onclick="openBreaksModal()" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-xs font-bold">☕ Add Break</button>
                 <span id="weekly-calendar-range-label" class="ml-2 text-sm font-bold text-slate-900 dark:text-white"></span>
               </div>
 
@@ -1693,7 +1695,10 @@
                   <div id="hr-cal-week-label" class="text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400 mt-0.5"></div>
                 </div>
               </div>
-              <button type="button" onclick="openMeetingForHrCalUser()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0">+ Book</button>
+              <div class="flex flex-col gap-1.5 shrink-0">
+                <button type="button" onclick="openMeetingForHrCalUser()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold">+ Book</button>
+                <button type="button" id="hr-cal-breaks-btn" onclick="openBreaksModal(hrCalState.selectedUserId, hrCalState.anchorDate)" class="hidden px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-[11px] font-bold">☕ Breaks</button>
+              </div>
             </div>
 
             <div class="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1726,6 +1731,7 @@
               <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-100 border border-emerald-400"></span> <strong>Free Slot</strong> (Click to book)</span>
               <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-600"></span> <strong>Meeting</strong></span>
               <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-blue-600"></span> <strong>Time-Slot Task</strong></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-slate-500"></span> <strong>Break</strong></span>
               <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-500"></span> <strong>Approved Leave</strong></span>
               <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-purple-600"></span> <strong>Holiday / Off-Day</strong></span>
             </div>
@@ -3992,7 +3998,7 @@
         </button>
       </div>
 
-      <form id="user-form" class="p-6 space-y-4 text-xs">
+      <form id="user-form" class="p-6 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
         <input type="hidden" id="usr-id" />
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -4035,11 +4041,79 @@
           <div id="usr-workspaces-checkboxes" class="grid grid-cols-2 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"></div>
         </div>
 
+        <div>
+          <div class="flex items-center justify-between gap-2 mb-1.5">
+            <span class="font-semibold text-slate-700 dark:text-slate-300">☕ Break Times <span class="text-slate-400 font-normal">(optional, repeats weekly)</span></span>
+            <button type="button" id="usr-add-break-btn" onclick="addUserBreakRow()" class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-[11px] font-semibold text-slate-700 dark:text-slate-200">+ Add Break</button>
+          </div>
+          <div id="usr-breaks-list" class="space-y-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"></div>
+        </div>
+
         <div class="pt-3 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end gap-2">
           <button type="button" onclick="closeUserModal()" class="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium">Cancel</button>
           <button type="submit" class="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold">Save Member</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       MODAL 5B: BREAK TIMES (Manual one-day & weekly breaks)
+  ========================================================== -->
+  <div id="breaks-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="w-full max-w-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl overflow-hidden flex flex-col">
+      <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900 dark:text-white">☕ Break Times</h3>
+        <button type="button" onclick="closeBreaksModal()" aria-label="Close" class="text-slate-400 hover:text-slate-700">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="p-6 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
+        <div id="brk-user-wrap">
+          <label for="brk-user" class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Team Member</label>
+          <select id="brk-user" onchange="loadBreaksModalList()" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs"></select>
+        </div>
+        <div>
+          <div class="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Current &amp; Upcoming Breaks</div>
+          <div id="brk-list" class="space-y-1.5"></div>
+        </div>
+        <form id="break-form" class="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-3">
+          <div class="font-semibold text-slate-700 dark:text-slate-300">Add a Break</div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label for="brk-label" class="block text-slate-500 mb-1">Name</label>
+              <input type="text" id="brk-label" maxlength="60" placeholder="Break" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs" />
+            </div>
+            <div>
+              <label for="brk-kind" class="block text-slate-500 mb-1">Repeat</label>
+              <select id="brk-kind" onchange="syncBreakKind()" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs">
+                <option value="once">One day only</option>
+                <option value="recurring">Every week</option>
+              </select>
+            </div>
+            <div>
+              <label for="brk-start" class="block text-slate-500 mb-1">Start Time *</label>
+              <input type="time" id="brk-start" required class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs" />
+            </div>
+            <div>
+              <label for="brk-end" class="block text-slate-500 mb-1">End Time *</label>
+              <input type="time" id="brk-end" required class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs" />
+            </div>
+          </div>
+          <div id="brk-date-wrap">
+            <label for="brk-date" class="block text-slate-500 mb-1">Date *</label>
+            <input type="date" id="brk-date" class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs" />
+          </div>
+          <div id="brk-weekdays-wrap" class="hidden">
+            <div class="text-slate-500 mb-1">Repeat on *</div>
+            <div id="brk-weekdays" class="flex flex-wrap gap-1"></div>
+          </div>
+          <div class="flex items-center justify-end gap-2">
+            <button type="button" onclick="closeBreaksModal()" class="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium">Close</button>
+            <button type="submit" id="brk-submit" class="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold">Add Break</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 

@@ -146,9 +146,24 @@ async function apiFetch(url, options = {}) {
     throw new Error('Session expired');
   }
   if (!res.ok || data.error) {
-    throw new Error(data.message || 'API error');
+    const err = new Error(data.message || 'API error');
+    err.data = data;
+    throw err;
   }
   return data;
+}
+
+// Saves a meeting; if it lands on someone's break, asks first and then saves again.
+// Returns null when the user decides to go back and change the time.
+async function saveMeetingWithBreakCheck(url, method, payload) {
+  try {
+    return await apiFetch(url, { method, body: JSON.stringify(payload) });
+  } catch (err) {
+    if (err.data?.code !== 'BREAK_CONFLICT' || !err.data.can_continue) throw err;
+    const ok = confirm(`☕ This time overlaps a break:\n\n${err.data.lines.join('\n')}\n\nClick OK to book anyway, or Cancel to change the time.`);
+    if (!ok) return null;
+    return apiFetch(url, { method, body: JSON.stringify({ ...payload, confirm_break_conflict: true }) });
+  }
 }
 
 // ============================================================================
@@ -273,6 +288,7 @@ async function handleLogout() {
   try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (e) {}
   state.token = null;
   state.user = null;
+  clearBreakCaches();
   localStorage.removeItem('ceo_token');
   showLoginScreen();
 }
@@ -1826,8 +1842,10 @@ window.loadTeamAvailability = async function() {
             </td>
           `;
         }
-        const b = overlapping[0];
-        const cls = b.type === 'meeting'
+        const b = overlapping.find(x => x.type !== 'break') || overlapping[0];
+        const cls = b.type === 'break'
+          ? 'bg-slate-500 text-white cursor-default'
+          : b.type === 'meeting'
           ? 'bg-emerald-600 text-white hover:bg-emerald-700'
           : (b.type === 'google'
             ? 'bg-purple-600 text-white'
@@ -1840,19 +1858,20 @@ window.loadTeamAvailability = async function() {
             <button type="button" ${clickAttr}
               title="${escapeHtml(b.title)} (${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)})"
               class="w-full px-1.5 py-1.5 rounded-lg text-left text-[10px] font-bold leading-tight truncate ${cls}">
-              <div class="truncate">${escapeHtml(b.title)}</div>
+              <div class="truncate">${b.type === 'break' ? '☕ ' : ''}${escapeHtml(b.title)}</div>
               <div class="text-[9px] opacity-85 font-mono">${formatTime12h(b.start_time)}</div>
             </button>
           </td>
         `;
       }).join('');
 
-      const bookedCount = (member.blocks || []).length;
+      const bookedCount = (member.blocks || []).filter(b => b.type !== 'break').length;
+      const breakCount = (member.blocks || []).length - bookedCount;
       return `
         <tr class="hover:bg-slate-50/50 dark:hover:bg-slate-700/20">
           <td class="py-2.5 px-4 sticky left-0 bg-white dark:bg-slate-800 z-10 border-r border-slate-200 dark:border-slate-700">
             <div class="font-bold text-slate-900 dark:text-white">${escapeHtml(member.name)}</div>
-            <div class="text-[10px] text-slate-400">${bookedCount > 0 ? `${bookedCount} booked slot(s)` : 'Fully available'}</div>
+            <div class="text-[10px] text-slate-400">${bookedCount > 0 ? `${bookedCount} booked slot(s)` : (breakCount ? 'No bookings' : 'Fully available')}${breakCount ? ` • ☕ ${breakCount} break(s)` : ''}</div>
           </td>
           ${cells}
         </tr>
@@ -1943,6 +1962,22 @@ function renderWeeklyMeetingsCalendar() {
       });
   }
   const externalWeekEvents = state.externalGcalByWeek[weekKey]?.events || [];
+
+  // Team breaks for this week (managers see everyone's, others only their own)
+  const breakKey = `${weekKey}__${state.selectedWorkspace}`;
+  if (!breaksByWeek[breakKey]) {
+    const entry = breaksByWeek[breakKey] = { days: {} };
+    apiFetch(`/api/schedule/breaks?start=${weekStartStr}&end=${weekEndStr}&workspace_id=${encodeURIComponent(state.selectedWorkspace)}`)
+      .then(res => {
+        entry.days = res.days || {};
+        if (state.meetingsTabMode === 'calendar') renderWeeklyMeetingsCalendar();
+      })
+      .catch(err => {
+        if (breaksByWeek[breakKey] === entry) delete breaksByWeek[breakKey];
+        console.warn('Could not load breaks:', err.message);
+      });
+  }
+  const breakDays = breaksByWeek[breakKey]?.days || {};
 
   grid.innerHTML = days.map(d => {
     const dStr = localDateStr(d);
@@ -2127,6 +2162,7 @@ function renderWeeklyMeetingsCalendar() {
         </div>
         <div class="p-2 space-y-2 flex-1">
           ${cards || `<button onclick="openMeetingModalForDate('${dStr}')" class="w-full h-full min-h-[60px] rounded-lg border border-dashed border-slate-200 dark:border-slate-700 text-[11px] text-slate-400 hover:text-emerald-600 hover:border-emerald-400">+ Add</button>`}
+          ${renderDayBreaksSummary(breakDays[dStr])}
         </div>
       </div>
     `;
@@ -5066,8 +5102,10 @@ window.applyMeetingAvailabilityBadges = function() {
   (cached.schedule || []).forEach(member => {
     const hits = (member.blocks || []).filter(b => {
       if (b.type === 'meeting' && editId && Number(b.id) === editId) return false;
+      // The buffer applies between bookings, not around breaks (same rule as the server)
+      if (b.type === 'break') return toMins(b.start_time) < toMins(endVal) && toMins(b.end_time) > toMins(startVal);
       return toMins(b.start_time) < reqEnd && toMins(b.end_time) > reqStart;
-    });
+    }).sort((a, b) => (a.type === 'break') - (b.type === 'break'));
     busyMap[Number(member.user_id)] = { name: member.name, hits };
   });
 
@@ -5086,9 +5124,12 @@ window.applyMeetingAvailabilityBadges = function() {
     }
     if (info && info.hits.length > 0) {
       const first = info.hits[0];
-      pill.textContent = `Busy ${formatTime12h(first.start_time)}`;
+      const onBreak = first.type === 'break';
+      pill.textContent = `${onBreak ? '☕ Break' : 'Busy'} ${formatTime12h(first.start_time)}`;
       pill.title = info.hits.map(h => `${h.title} (${formatTime12h(h.start_time)}–${formatTime12h(h.end_time)})`).join('\n');
-      pill.className = 'mt-avail-pill text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 bg-red-100 text-red-700 border border-red-200';
+      pill.className = 'mt-avail-pill text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ' + (onBreak
+        ? 'bg-amber-100 text-amber-800 border border-amber-200'
+        : 'bg-red-100 text-red-700 border border-red-200');
       if (cb.checked) {
         selectedConflicts.push({ name: info.name, first });
       }
@@ -5106,14 +5147,14 @@ window.applyMeetingAvailabilityBadges = function() {
   }
 
   const conflictListHtml = selectedConflicts.slice(0, 4).map(c =>
-    `<span class="inline-block px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-800 border border-red-200 dark:border-red-800 text-[10px] font-semibold"><strong>${escapeHtml(c.name)}</strong>: ${escapeHtml(c.first.title)} (${formatTime12h(c.first.start_time)}–${formatTime12h(c.first.end_time)})</span>`
+    `<span class="inline-block px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-800 border border-red-200 dark:border-red-800 text-[10px] font-semibold"><strong>${escapeHtml(c.name)}</strong>: ${c.first.type === 'break' ? '☕ ' : ''}${escapeHtml(c.first.title)} (${formatTime12h(c.first.start_time)}–${formatTime12h(c.first.end_time)})</span>`
   ).join(' ');
 
   if (strictLock) {
     banner.className = 'p-2.5 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-[11px] space-y-1.5';
     banner.innerHTML = `
       <div class="font-bold flex items-center justify-between gap-2">
-        <span>🛡️ Conflict Lock ON: ${selectedConflicts.length} selected attendee(s) already booked</span>
+        <span>🛡️ Conflict Lock ON: ${selectedConflicts.length} selected attendee(s) booked or on break</span>
         <button type="button" onclick="suggestCommonFreeMeetingSlot()" class="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">✨ Find Free Slot</button>
       </div>
       <div class="flex flex-wrap gap-1">${conflictListHtml}</div>
@@ -5128,7 +5169,7 @@ window.applyMeetingAvailabilityBadges = function() {
     banner.className = 'p-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-[11px] space-y-1.5';
     banner.innerHTML = `
       <div class="font-bold flex items-center justify-between gap-2">
-        <span>⚠️ Heads up: ${selectedConflicts.length} attendee(s) busy (Flexible Mode — overlapping allowed)</span>
+        <span>⚠️ Heads up: ${selectedConflicts.length} attendee(s) busy or on break (Flexible Mode — overlapping allowed)</span>
         <button type="button" onclick="suggestCommonFreeMeetingSlot()" class="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">✨ Find Free Slot</button>
       </div>
       <div class="flex flex-wrap gap-1">${conflictListHtml}</div>
@@ -5348,6 +5389,8 @@ window.openUserModal = function(userId = null) {
       <span class="truncate">${w.title}</span>
     </label>
   `).join('');
+
+  loadUserModalBreaks(u ? u.id : null);
 };
 
 window.closeUserModal = function() {
@@ -6033,6 +6076,8 @@ window.loadHrUserCalendar = async function() {
       }
     }
 
+    document.getElementById('hr-cal-breaks-btn')?.classList.toggle('hidden', !canManageBreaksOf(u.id));
+
     const s = res.summary || {};
     document.getElementById('hr-cal-kpi-meetings').textContent = s.totalMeetings || 0;
     document.getElementById('hr-cal-kpi-tasks').textContent = s.totalTasks || 0;
@@ -6095,6 +6140,7 @@ window.loadHrUserCalendar = async function() {
             <div class="w-20 shrink-0 font-mono text-xs font-bold text-slate-500 pt-2">${hrLabel}</div>
             <div class="flex-1 grid grid-cols-1 md:grid-cols-2 gap-2">
               ${overlapping.map(b => {
+                if (b.type === 'break') return renderHrBreakBlock(b, day.date, 'daily');
                 const isM = b.type === 'meeting';
                 return `
                   <button type="button" onclick="${isM ? `openMeetingMomModal(${b.id})` : `openDiscussionModal('task', ${b.id})`}"
@@ -6171,7 +6217,8 @@ window.loadHrUserCalendar = async function() {
       }
       days.forEach(day => {
         const dayNum = Number(day.date.split('-')[2]);
-        const blocks = day.blocks || [];
+        const breaks = (day.blocks || []).filter(b => b.type === 'break');
+        const blocks = (day.blocks || []).filter(b => b.type !== 'break');
         const allDay = day.allDayTasks || [];
         const isEmpty = blocks.length === 0 && allDay.length === 0;
         let cardCls = 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-blue-400';
@@ -6209,7 +6256,8 @@ window.loadHrUserCalendar = async function() {
               <div class="space-y-1">
                 ${previewItems.join('')}
                 ${extraCount > 0 ? `<div class="text-[9px] font-bold text-blue-600 pl-1">+${extraCount} more</div>` : ''}
-                ${isEmpty && !day.leave && !(day.offInfo && day.offInfo.isOff) ? `<div class="text-[9px] text-slate-400 italic pt-1">All day available</div>` : ''}
+                ${breaks.length ? `<div class="text-[9px] font-semibold text-slate-500 dark:text-slate-400 truncate" title="${escapeHtml(breaks.map(b => `${b.title} (${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)})`).join(', '))}">☕ ${breaks.map(b => `${formatTime12h(b.start_time)} ${escapeHtml(b.title)}`).join(', ')}</div>` : ''}
+                ${isEmpty && !breaks.length && !day.leave && !(day.offInfo && day.offInfo.isOff) ? `<div class="text-[9px] text-slate-400 italic pt-1">All day available</div>` : ''}
               </div>
             </div>
           </div>
@@ -6314,6 +6362,7 @@ window.loadHrUserCalendar = async function() {
             return `
               <td class="p-1.5 border-l border-slate-200/70 dark:border-slate-700 align-top space-y-1">
                 ${overlapping.map(b => {
+                  if (b.type === 'break') return renderHrBreakBlock(b, day.date, 'weekly');
                   const isMeeting = b.type === 'meeting';
                   const cardCls = isMeeting
                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
@@ -6343,6 +6392,259 @@ window.loadHrUserCalendar = async function() {
     tbody.innerHTML = `<tr><td colspan="8" class="py-8 text-center text-red-500">${escapeHtml(err.message)}</td></tr>`;
   }
 };
+
+// ============================================================================
+// TEAM MEMBER BREAK TIMES (User form, Breaks modal & calendar display)
+// ============================================================================
+const BREAK_WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
+let breaksByWeek = {};
+let userModalBreaksReady = false;
+let userModalBreaksRequest = 0;
+let breaksModalRequest = 0;
+
+function canManageTeamBreaks() {
+  return Boolean(state.user?.isAdminOrHasAllDataAccess) || userHasAnyPermission('edit_users');
+}
+
+function canManageBreaksOf(userId) {
+  return Number(userId) === Number(state.user?.id) || canManageTeamBreaks();
+}
+
+// Default days for a new weekly break: every day that isn't a company weekly off-day
+function defaultBreakWeekdays() {
+  const off = (state.meta?.holidayCalendar?.weekly_off_days || [0]).map(Number);
+  return BREAK_WEEKDAYS.map(([d]) => d).filter(d => !off.includes(d));
+}
+
+function clearBreakCaches() {
+  breaksByWeek = {};
+  Object.keys(mtModalAvailCache).forEach(k => delete mtModalAvailCache[k]);
+}
+
+function breakWeekdayPickerHtml(selected) {
+  return BREAK_WEEKDAYS.map(([d, name]) => `
+    <label class="cursor-pointer">
+      <input type="checkbox" value="${d}" ${selected.includes(d) ? 'checked' : ''} class="brk-day peer sr-only" />
+      <span class="inline-block px-2 py-1 rounded-md border text-[10px] font-semibold border-slate-300 dark:border-slate-600 text-slate-500 peer-checked:bg-blue-600 peer-checked:text-white peer-checked:border-blue-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-400">${name}</span>
+    </label>
+  `).join('');
+}
+
+function readBreakWeekdays(container) {
+  return Array.from(container.querySelectorAll('.brk-day:checked')).map(cb => Number(cb.value));
+}
+
+function validateBreakDraft(b) {
+  const name = b.label || 'Break';
+  if (!b.start_time || !b.end_time) return `${name}: enter a start and end time.`;
+  if (b.end_time <= b.start_time) return `${name}: end time must be after start time.`;
+  if (b.kind === 'once' ? !b.date : !b.weekdays.length) return `${name}: choose ${b.kind === 'once' ? 'a date' : 'at least one day'}.`;
+  return '';
+}
+
+// ---- Break rows inside the Add / Edit Member form ----
+window.addUserBreakRow = function(b = null) {
+  const list = document.getElementById('usr-breaks-list');
+  list.querySelector('[data-empty]')?.remove();
+  const inp = 'px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600';
+  const row = document.createElement('div');
+  row.className = 'usr-break-row p-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-2';
+  row.innerHTML = `
+    <div class="flex flex-wrap items-center gap-2">
+      <input type="text" maxlength="60" aria-label="Break name" class="brk-label flex-1 min-w-[90px] ${inp}" value="${escapeHtml(b ? b.label : 'Lunch')}" />
+      <input type="time" aria-label="Break start time" class="brk-start ${inp}" value="${b ? b.start_time : '13:00'}" />
+      <span class="text-slate-400">to</span>
+      <input type="time" aria-label="Break end time" class="brk-end ${inp}" value="${b ? b.end_time : '14:00'}" />
+      <button type="button" aria-label="Remove break" title="Remove break" onclick="removeUserBreakRow(this)" class="px-2 py-1 rounded text-slate-400 hover:text-red-600">🗑</button>
+    </div>
+    <div class="flex flex-wrap gap-1">${breakWeekdayPickerHtml(b ? (b.weekdays || []).map(Number) : defaultBreakWeekdays())}</div>
+  `;
+  list.appendChild(row);
+};
+
+window.removeUserBreakRow = function(btn) {
+  btn.closest('.usr-break-row').remove();
+  showEmptyUserBreaks();
+};
+
+function showEmptyUserBreaks() {
+  const list = document.getElementById('usr-breaks-list');
+  if (!list.querySelector('.usr-break-row')) {
+    list.innerHTML = '<p data-empty class="text-slate-400">No regular breaks added.</p>';
+  }
+}
+
+function readUserBreakRows() {
+  return Array.from(document.querySelectorAll('#usr-breaks-list .usr-break-row')).map(row => ({
+    kind: 'recurring',
+    label: row.querySelector('.brk-label').value.trim(),
+    start_time: row.querySelector('.brk-start').value,
+    end_time: row.querySelector('.brk-end').value,
+    weekdays: readBreakWeekdays(row)
+  }));
+}
+
+async function loadUserModalBreaks(userId) {
+  const reqId = ++userModalBreaksRequest;
+  const list = document.getElementById('usr-breaks-list');
+  const addBtn = document.getElementById('usr-add-break-btn');
+  userModalBreaksReady = !userId;
+  addBtn.classList.toggle('hidden', !userModalBreaksReady);
+  list.innerHTML = '';
+  if (!userId) {
+    showEmptyUserBreaks();
+    return;
+  }
+  list.innerHTML = '<p data-empty class="text-slate-400">Loading breaks...</p>';
+  try {
+    const res = await apiFetch(`/api/breaks?user_id=${encodeURIComponent(userId)}`);
+    if (reqId !== userModalBreaksRequest) return; // another member was opened meanwhile
+    list.innerHTML = '';
+    res.breaks.filter(b => b.kind === 'recurring').forEach(b => addUserBreakRow(b));
+    showEmptyUserBreaks();
+    userModalBreaksReady = true;
+    addBtn.classList.remove('hidden');
+  } catch (err) {
+    if (reqId !== userModalBreaksRequest) return;
+    list.innerHTML = `<p data-empty class="text-red-600">Could not load breaks (${escapeHtml(err.message)}). Saving will leave them unchanged.</p>`;
+  }
+}
+
+// ---- Breaks modal (manual breaks from the calendars) ----
+window.openBreaksModal = function(userId = null, dateStr = null) {
+  const targetId = Number(userId || state.user?.id);
+  const isManager = canManageTeamBreaks();
+  const today = getUaeNow().dateStr;
+  document.getElementById('breaks-modal').classList.remove('hidden');
+  document.getElementById('brk-user-wrap').classList.toggle('hidden', !isManager);
+  document.getElementById('brk-user').innerHTML = (state.meta?.users || [])
+    .filter(u => isManager || Number(u.id) === targetId)
+    .map(u => `<option value="${u.id}" ${Number(u.id) === targetId ? 'selected' : ''}>${escapeHtml(`${u.first_name} ${u.last_name || ''}`.trim())}</option>`)
+    .join('');
+  document.getElementById('break-form').reset();
+  const dateEl = document.getElementById('brk-date');
+  dateEl.min = today;
+  dateEl.value = dateStr && dateStr > today ? dateStr : today;
+  document.getElementById('brk-weekdays').innerHTML = breakWeekdayPickerHtml(defaultBreakWeekdays());
+  syncBreakKind();
+  loadBreaksModalList();
+};
+
+window.closeBreaksModal = function() {
+  document.getElementById('breaks-modal').classList.add('hidden');
+};
+
+window.syncBreakKind = function() {
+  const once = document.getElementById('brk-kind').value === 'once';
+  document.getElementById('brk-date-wrap').classList.toggle('hidden', !once);
+  document.getElementById('brk-weekdays-wrap').classList.toggle('hidden', once);
+};
+
+window.loadBreaksModalList = async function() {
+  const reqId = ++breaksModalRequest;
+  const list = document.getElementById('brk-list');
+  list.innerHTML = '<p class="text-slate-400">Loading breaks...</p>';
+  try {
+    const res = await apiFetch(`/api/breaks?user_id=${encodeURIComponent(document.getElementById('brk-user').value)}`);
+    if (reqId !== breaksModalRequest) return;
+    list.innerHTML = res.breaks.map(b => {
+      const when = b.kind === 'once'
+        ? new Date(b.date + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+        : `Every ${BREAK_WEEKDAYS.filter(([d]) => (b.weekdays || []).includes(d)).map(([, n]) => n).join(', ')}`;
+      return `
+        <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+          <div class="min-w-0">
+            <div class="font-bold text-slate-800 dark:text-slate-100 truncate">☕ ${escapeHtml(b.label)}</div>
+            <div class="text-[11px] text-slate-500">${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)} • ${when}</div>
+          </div>
+          <button type="button" onclick="deleteBreak('${escapeHtml(b.id)}')" class="px-2 py-1 rounded text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0">Remove</button>
+        </div>
+      `;
+    }).join('') || '<p class="text-slate-400">No breaks added yet.</p>';
+  } catch (err) {
+    if (reqId !== breaksModalRequest) return;
+    list.innerHTML = `<p class="text-red-600">${escapeHtml(err.message)}</p>`;
+  }
+};
+
+// Redraws whichever calendar is open after a break was added or removed
+function refreshAfterBreakChange() {
+  clearBreakCaches();
+  loadBreaksModalList();
+  if (!document.getElementById('tab-hr-calendar')?.classList.contains('hidden')) loadHrUserCalendar();
+  else if (state.meetingsTabMode === 'availability') loadTeamAvailability();
+  else renderWeeklyMeetingsCalendar();
+}
+
+async function submitBreakForm(e) {
+  e.preventDefault();
+  const payload = {
+    user_id: Number(document.getElementById('brk-user').value),
+    kind: document.getElementById('brk-kind').value,
+    label: document.getElementById('brk-label').value.trim(),
+    start_time: document.getElementById('brk-start').value,
+    end_time: document.getElementById('brk-end').value,
+    date: document.getElementById('brk-date').value,
+    weekdays: readBreakWeekdays(document.getElementById('brk-weekdays'))
+  };
+  const problem = validateBreakDraft(payload);
+  if (problem) {
+    showToast(problem, 'error');
+    return;
+  }
+  const btn = document.getElementById('brk-submit');
+  btn.disabled = true;
+  try {
+    const res = await apiFetch('/api/breaks', { method: 'POST', body: JSON.stringify(payload) });
+    showToast(res.message);
+    ['brk-label', 'brk-start', 'brk-end'].forEach(id => { document.getElementById(id).value = ''; });
+    refreshAfterBreakChange();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+window.deleteBreak = async function(id) {
+  if (!confirm('Remove this break?')) return;
+  try {
+    const res = await apiFetch(`/api/breaks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    showToast(res.message);
+    refreshAfterBreakChange();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+// ---- Calendar display ----
+function renderHrBreakBlock(b, dateStr, view) {
+  const time = `${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)}`;
+  const canManage = canManageBreaksOf(hrCalState.selectedUserId);
+  const attrs = canManage
+    ? `onclick="openBreaksModal(${Number(hrCalState.selectedUserId)}, '${dateStr}')"`
+    : 'disabled';
+  const size = view === 'daily' ? 'px-3.5 py-2.5 rounded-xl text-xs' : 'w-full px-2 py-1.5 rounded-lg text-[10px]';
+  return `
+    <button type="button" ${attrs} title="${escapeHtml(b.title)} (${time})"
+      class="text-left text-white bg-slate-500 ${canManage ? 'hover:bg-slate-600' : 'cursor-default'} transition ${size}">
+      <div class="font-bold leading-tight truncate">☕ ${escapeHtml(b.title)}</div>
+      <div class="text-[9px] opacity-90 font-mono mt-0.5 truncate">${time}</div>
+    </button>
+  `;
+}
+
+function renderDayBreaksSummary(items) {
+  if (!items || !items.length) return '';
+  return `
+    <details class="rounded-lg bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-300">
+      <summary class="px-2 py-1.5 cursor-pointer font-bold">☕ ${items.length} break${items.length > 1 ? 's' : ''}</summary>
+      <div class="px-2 pb-2 space-y-1">
+        ${items.map(b => `<div><strong>${escapeHtml(b.user_name)}</strong>: ${escapeHtml(b.title)}<br><span class="font-mono">${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)}</span></div>`).join('')}
+      </div>
+    </details>
+  `;
+}
 
 // ============================================================================
 // REAL-TIME NOTIFICATIONS, BELL DROPDOWN & CLICK REDIRECTS
@@ -8331,10 +8633,12 @@ function bindEvents() {
     };
     try {
       if (editId) {
-        const res = await apiFetch(`/api/meetings/${editId}`, { method: 'PUT', body: JSON.stringify(payload) });
+        const res = await saveMeetingWithBreakCheck(`/api/meetings/${editId}`, 'PUT', payload);
+        if (!res) return;
         showToast(res.message || 'Meeting updated');
       } else {
-        const res = await apiFetch('/api/meetings', { method: 'POST', body: JSON.stringify(payload) });
+        const res = await saveMeetingWithBreakCheck('/api/meetings', 'POST', payload);
+        if (!res) return;
         showToast(res.message || 'Meeting scheduled & email invitations sent');
       }
       closeMeetingModal();
@@ -8357,7 +8661,8 @@ function bindEvents() {
       send_email_notification: document.getElementById('postpone-send-email').checked
     };
     try {
-      const res = await apiFetch(`/api/meetings/${id}/postpone`, { method: 'PUT', body: JSON.stringify(payload) });
+      const res = await saveMeetingWithBreakCheck(`/api/meetings/${id}/postpone`, 'PUT', payload);
+      if (!res) return;
       showToast(res.message);
       closePostponeMeetingModal();
       await loadAllData();
@@ -8468,21 +8773,34 @@ function bindEvents() {
       password: document.getElementById('usr-password').value || undefined,
       workspace_ids
     };
+    // Left out when the saved breaks could not be loaded, so they are never overwritten by an empty list
+    if (userModalBreaksReady) {
+      payload.breaks = readUserBreakRows();
+      const badBreak = payload.breaks.map(validateBreakDraft).find(Boolean);
+      if (badBreak) {
+        showToast(badBreak, 'error');
+        return;
+      }
+    }
 
     try {
       if (id) {
-        await apiFetch(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-        showToast('Team member updated');
+        const res = await apiFetch(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        showToast(/could not/.test(res.message || '') ? res.message : 'Team member updated');
       } else {
         const res = await apiFetch('/api/users', { method: 'POST', body: JSON.stringify(payload) });
         showToast(res.message || 'Team member created & welcome email sent');
       }
       closeUserModal();
+      clearBreakCaches();
       await loadAllData();
     } catch (err) {
       showToast(err.message, 'error');
     }
   });
+
+  // Break Times Form
+  document.getElementById('break-form').addEventListener('submit', submitBreakForm);
 
   // Client Form
   document.getElementById('client-form').addEventListener('submit', async (e) => {
