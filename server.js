@@ -2634,19 +2634,18 @@ async function runAutomatedCronJobs(isManual = false) {
               if (!byUser.has(uid)) byUser.set(uid, []);
               byUser.get(uid).push(t);
             });
-            const todayLogs = (clStore.logs && clStore.logs[todayStr]) || {};
             const brandCl = await getEmailBranding();
             let nudgedCount = 0;
 
-            for (const [uid, items] of byUser.entries()) {
-              const uLog = todayLogs[uid] || {};
-              const pending = items.filter(it => !(uLog[it.id] && uLog[it.id].checked));
+            for (const [uid, userTemplates] of byUser.entries()) {
+              const items = getChecklistEntries(userTemplates, clStore, todayStr, calCfg);
+              const pending = items.filter(it => !it.log.checked);
               if (pending.length === 0) continue;
 
               const detailCard = buildExecutiveDetailTable([
                 { label: 'Date', value: todayStr, bold: true },
                 { label: 'Pending Items', value: `${pending.length} of ${items.length} remaining`, bold: true },
-                { label: 'Unchecked Tasks', value: pending.map(p => `• ${p.title}${p.target_time ? ` (${formatTime12h(p.target_time)})` : ''}`).join('<br>') }
+                { label: 'Unchecked Tasks', value: describePendingChecklist(pending) }
               ], { accentColor: brandCl.accent_color, headerBg: brandCl.header_bg });
 
               await notifyUsersAndSendEmail({
@@ -2655,11 +2654,11 @@ async function runAutomatedCronJobs(isManual = false) {
                 type: 'task',
                 type_id: 0,
                 action: 'reminder',
-                title: `✅ Daily Checklist Reminder: ${pending.length} item(s) still pending today`,
-                message: `You still have ${pending.length} unchecked mandatory daily checklist item(s) for ${todayStr}: ${pending.map(p => p.title).join(', ')}. Please complete and log your remarks before end of day.`,
-                emailSubject: `[Daily Checklist Reminder] ${pending.length} Mandatory Item(s) Pending — ${todayStr}`,
+                title: `✅ Checklist Reminder: ${pending.length} item(s) still pending today`,
+                message: `You still have ${pending.length} unchecked mandatory checklist item(s) for ${todayStr}: ${pending.map(p => p.tpl.title).join(', ')}. Please complete and log your remarks before end of day.`,
+                emailSubject: `[Checklist Reminder] ${pending.length} Mandatory Item(s) Pending — ${todayStr}`,
                 emailHtml: `
-                  <p style="margin:0 0 8px 0;color:#4a443a;">Friendly end-of-day reminder to complete your mandatory daily checklist items and record your remarks:</p>
+                  <p style="margin:0 0 8px 0;color:#4a443a;">Friendly end-of-day reminder to complete your mandatory checklist items and record your remarks:</p>
                   ${detailCard}
                 `,
                 user_ids: [uid],
@@ -9963,6 +9962,122 @@ async function saveDailyChecklistStore(store) {
   }
 }
 
+// ---- Checklist schedules ----
+// frequency: daily | weekly (weekdays) | monthly | quarterly | yearly (counted from start_date)
+// target_time is the start time and end_time the deadline; an item without end_time is late after target_time.
+// Weekly and longer items that fall on an off-day or holiday move to the next working day.
+const CHECKLIST_MONTH_STEPS = { monthly: 1, quarterly: 3, yearly: 12 };
+
+// The schedule in force on a date, so that editing an item doesn't change the KPI of earlier days
+function getChecklistSchedule(tpl, dateStr) {
+  const past = (tpl.past_schedules || []).find(p => dateStr < p.until);
+  const src = past || tpl;
+  return { frequency: src.frequency || 'daily', weekdays: src.weekdays || [], start_date: src.start_date || '' };
+}
+
+function isChecklistDue(tpl, dateStr, calCfg) {
+  const createdDate = String(tpl.created_at || '').substring(0, 10);
+  const fallsOn = (d) => {
+    const sch = getChecklistSchedule(tpl, d);
+    if (sch.frequency === 'daily' || d < createdDate) return false;
+    if (sch.frequency === 'weekly') return sch.weekdays.includes(new Date(d + 'T12:00:00Z').getUTCDay());
+    if (!sch.start_date || d < sch.start_date) return false;
+    const [ay, am, ad] = sch.start_date.split('-').map(Number);
+    const [y, m, day] = d.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return ((y - ay) * 12 + (m - am)) % CHECKLIST_MONTH_STEPS[sch.frequency] === 0 && day === Math.min(ad, lastDay);
+  };
+  if (getChecklistSchedule(tpl, dateStr).frequency === 'daily') return true;
+  if (getOffDayInfo(dateStr, calCfg).isOff) return false;
+  if (fallsOn(dateStr)) return true;
+  for (let i = 1; i <= 31; i++) {
+    const prev = addDaysToDateStr(dateStr, -i);
+    if (!getOffDayInfo(prev, calCfg).isOff) return false;
+    if (fallsOn(prev)) return true;
+  }
+  return false;
+}
+
+function getNextChecklistDue(tpl, afterDateStr, calCfg) {
+  for (let i = 1; i <= 400; i++) {
+    const d = addDaysToDateStr(afterDateStr, i);
+    if (isChecklistDue(tpl, d, calCfg)) return d;
+  }
+  return '';
+}
+
+// What one person has to do on a date. On today's list, a missed weekly/monthly item stays until it is done.
+function getChecklistEntries(templates, store, dateStr, calCfg) {
+  const isToday = dateStr === getLocalDateStr();
+  const entries = [];
+  templates.forEach(tpl => {
+    const logOn = d => store.logs?.[d]?.[Number(tpl.user_id)]?.[tpl.id] || {};
+    if (isChecklistDue(tpl, dateStr, calCfg)) {
+      entries.push({ tpl, due_date: dateStr, overdue: false, log: logOn(dateStr) });
+      return;
+    }
+    if (!isToday) return;
+    const createdDate = String(tpl.created_at || '').substring(0, 10);
+    for (let i = 1; i <= 400; i++) {
+      const d = addDaysToDateStr(dateStr, -i);
+      if (d < createdDate || getChecklistSchedule(tpl, d).frequency === 'daily') return;
+      if (!isChecklistDue(tpl, d, calCfg)) continue;
+      const log = logOn(d);
+      if (!log.checked || String(log.checked_at_iso || '').startsWith(dateStr)) {
+        entries.push({ tpl, due_date: d, overdue: true, log });
+      }
+      return;
+    }
+  });
+  return entries;
+}
+
+function formatChecklistTime(tpl) {
+  if (!tpl.target_time) return '';
+  return tpl.end_time ? `${formatTime12h(tpl.target_time)} – ${formatTime12h(tpl.end_time)}` : formatTime12h(tpl.target_time);
+}
+
+function describePendingChecklist(pending) {
+  return pending.map(p => {
+    const extra = [formatChecklistTime(p.tpl), p.overdue ? `overdue since ${p.due_date}` : ''].filter(Boolean).join(', ');
+    return `• ${p.tpl.title}${extra ? ` (${extra})` : ''}`;
+  }).join('<br>');
+}
+
+// The creator and admins can edit or delete an item. A person can't remove work that someone else assigned to them.
+function canManageChecklistItem(user, tpl) {
+  if (user.isStrictAdmin || Number(tpl.created_by) === Number(user.id)) return true;
+  return Boolean(user.isAdminOrHasAllDataAccess) && Number(tpl.user_id) !== Number(user.id);
+}
+
+// Returns { value } or { error }
+function parseChecklistItemInput(body) {
+  const title = String(body?.title || '').trim();
+  if (!title) return { error: 'Checklist item title is required.' };
+  const time = v => String(v || '').trim().substring(0, 5);
+  const isTime = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  const target_time = time(body.target_time);
+  const end_time = time(body.end_time);
+  if ((target_time && !isTime(target_time)) || (end_time && !isTime(end_time))) return { error: 'Please enter a valid time.' };
+  if (end_time && !target_time) return { error: 'Please enter a start time too.' };
+  if (end_time && end_time <= target_time) return { error: 'End time must be after start time.' };
+
+  const frequency = body.frequency || 'daily';
+  const value = { title, target_time, end_time, is_mandatory: body.is_mandatory !== false, frequency, weekdays: [], start_date: '' };
+  if (frequency === 'weekly') {
+    value.weekdays = normalizeWeekdays(body.weekdays);
+    if (!value.weekdays.length) return { error: 'Choose at least one day of the week.' };
+  } else if (CHECKLIST_MONTH_STEPS[frequency]) {
+    const d = String(body.start_date || '');
+    const dt = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(d + 'T12:00:00Z') : null;
+    if (!dt || isNaN(dt) || dt.toISOString().substring(0, 10) !== d) return { error: 'Choose the first due date.' };
+    value.start_date = d;
+  } else if (frequency !== 'daily') {
+    return { error: 'Unknown repeat option.' };
+  }
+  return { value };
+}
+
 // GET /api/checklists?date=YYYY-MM-DD&user_id=all|<id>
 app.get('/api/checklists', authMiddleware, async (req, res) => {
   try {
@@ -9976,7 +10091,6 @@ app.get('/api/checklists', authMiddleware, async (req, res) => {
     const store = await getDailyChecklistStore();
     const calCfg = await getHolidayCalendarConfig();
     const offInfo = getOffDayInfo(dateStr, calCfg);
-    const dateLogs = (store.logs && store.logs[dateStr]) || {};
 
     const [usersRows] = await pool.query(`
       SELECT u.id, u.first_name, u.last_name, u.email,
@@ -10000,21 +10114,42 @@ app.get('/api/checklists', authMiddleware, async (req, res) => {
 
     // Build focused checklist for requestedUid (Employee's own checklist or selected user for Admin)
     const targetTemplates = activeTemplates.filter(t => Number(t.user_id) === requestedUid);
-    const targetLogs = dateLogs[requestedUid] || {};
-    const myItems = targetTemplates.map(t => {
-      const log = targetLogs[t.id] || {};
-      return {
-        id: t.id,
-        user_id: Number(t.user_id),
-        title: t.title,
-        target_time: t.target_time || '',
-        is_mandatory: t.is_mandatory !== false,
-        checked: Boolean(log.checked),
-        checked_at: log.checked_at || '',
-        is_late: Boolean(log.is_late),
-        comment: log.comment || ''
-      };
+    const targetEntries = getChecklistEntries(targetTemplates, store, dateStr, calCfg);
+
+    const creatorIds = [...new Set(targetTemplates.map(t => Number(t.created_by)).filter(Boolean))];
+    const [creatorRows] = creatorIds.length
+      ? await pool.query('SELECT id, first_name, last_name FROM users WHERE id IN (?)', [creatorIds])
+      : [[]];
+    const creatorNames = new Map(creatorRows.map(u => [Number(u.id), `${u.first_name || ''} ${u.last_name || ''}`.trim()]));
+    const describeItem = t => ({
+      id: t.id,
+      user_id: Number(t.user_id),
+      title: t.title,
+      target_time: t.target_time || '',
+      end_time: t.end_time || '',
+      frequency: t.frequency || 'daily',
+      weekdays: t.weekdays || [],
+      start_date: t.start_date || '',
+      is_mandatory: t.is_mandatory !== false,
+      created_by: Number(t.created_by) || null,
+      created_by_name: creatorNames.get(Number(t.created_by)) || '',
+      can_manage: canManageChecklistItem(req.user, t)
     });
+    const myItems = targetEntries.map(({ tpl, due_date, overdue, log }) => ({
+      ...describeItem(tpl),
+      due_date,
+      overdue,
+      checked: Boolean(log.checked),
+      checked_at: log.checked_at || '',
+      is_late: Boolean(log.is_late),
+      comment: log.comment || ''
+    })).sort((a, b) => (b.overdue - a.overdue) || (a.target_time || '99').localeCompare(b.target_time || '99'));
+
+    // Weekly, monthly... items that aren't due on this date
+    const shownIds = new Set(myItems.map(it => it.id));
+    const laterItems = targetTemplates.filter(t => !shownIds.has(t.id))
+      .map(t => ({ ...describeItem(t), next_due: getNextChecklistDue(t, dateStr, calCfg) }))
+      .sort((a, b) => (a.next_due || '9').localeCompare(b.next_due || '9'));
 
     // Build compact Team Compliance Board (Admin/Manager only)
     const teamBoard = [];
@@ -10025,15 +10160,15 @@ app.get('/api/checklists', authMiddleware, async (req, res) => {
         if (!grouped.has(uid)) grouped.set(uid, []);
         grouped.get(uid).push(t);
       });
-      for (const [uid, items] of grouped.entries()) {
+      for (const [uid, userTemplates] of grouped.entries()) {
         const uInfo = userMap.get(uid) || { id: uid, name: `User #${uid}`, role: 'Team Member' };
-        const uLog = dateLogs[uid] || {};
+        const items = getChecklistEntries(userTemplates, store, dateStr, calCfg);
         let done = 0;
         let lastCheck = '';
         let latestComment = '';
         items.forEach(it => {
-          const entry = uLog[it.id];
-          if (entry && entry.checked) {
+          const entry = it.log;
+          if (entry.checked) {
             done++;
             if (entry.checked_at && (!lastCheck || entry.checked_at > lastCheck)) {
               lastCheck = entry.checked_at;
@@ -10065,6 +10200,7 @@ app.get('/api/checklists', authMiddleware, async (req, res) => {
       isAdminView,
       selectedUser: userMap.get(requestedUid) || { id: requestedUid, name: 'Team Member', role: '' },
       items: myItems,
+      laterItems,
       teamBoard
     });
   } catch (err) {
@@ -10072,47 +10208,86 @@ app.get('/api/checklists', authMiddleware, async (req, res) => {
   }
 });
 
-// Add a new mandatory daily checklist item for a user (Admin / Manager)
+// Add a new mandatory checklist item for a user (Admin / Manager)
 app.post('/api/checklists/items', authMiddleware, async (req, res) => {
   if (!req.user.isAdminOrHasAllDataAccess && !req.user.isStrictAdmin) {
     return res.status(403).json({ error: true, message: 'Only Admins / Managers can assign daily checklist items.' });
   }
   try {
     const userId = Number(req.body?.user_id);
-    const title = String(req.body?.title || '').trim();
-    const targetTime = String(req.body?.target_time || '').trim().substring(0, 5);
-    const isMandatory = req.body?.is_mandatory !== false;
-    if (!userId || !title) {
-      return res.status(400).json({ error: true, message: 'Employee and checklist item title are required.' });
-    }
+    if (!userId) return res.status(400).json({ error: true, message: 'Choose an employee.' });
+    const parsed = parseChecklistItemInput(req.body);
+    if (parsed.error) return res.status(400).json({ error: true, message: parsed.error });
+
     const store = await getDailyChecklistStore();
     const newItem = {
       id: `cl_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
       user_id: userId,
-      title,
-      target_time: /^\d{2}:\d{2}$/.test(targetTime) ? targetTime : '',
-      is_mandatory: isMandatory,
+      ...parsed.value,
       is_active: true,
       created_by: req.user.id,
       created_at: getLocalDateTimeStr()
     };
     store.templates.push(newItem);
     await saveDailyChecklistStore(store);
-    res.json({ error: false, message: `Added daily checklist item "${title}"`, item: newItem });
+    const calCfg = await getHolidayCalendarConfig();
+    const todayStr = getLocalDateStr();
+    const nextDue = isChecklistDue(newItem, todayStr, calCfg) ? todayStr : getNextChecklistDue(newItem, todayStr, calCfg);
+    res.json({
+      error: false,
+      message: `Added "${newItem.title}"${nextDue && nextDue !== todayStr ? ` — first due ${nextDue}` : ''}`,
+      item: newItem
+    });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
   }
 });
 
-// Remove a daily checklist item (Admin / Manager)
-app.delete('/api/checklists/items/:itemId', authMiddleware, async (req, res) => {
-  if (!req.user.isAdminOrHasAllDataAccess && !req.user.isStrictAdmin) {
-    return res.status(403).json({ error: true, message: 'Only Admins / Managers can remove checklist items.' });
+// Edit a checklist item (its creator or an admin)
+app.put('/api/checklists/items/:itemId', authMiddleware, async (req, res) => {
+  try {
+    const parsed = parseChecklistItemInput(req.body);
+    if (parsed.error) return res.status(400).json({ error: true, message: parsed.error });
+
+    const store = await getDailyChecklistStore();
+    const tpl = store.templates.find(t => t.id === req.params.itemId);
+    if (!tpl) return res.status(404).json({ error: true, message: 'Checklist item not found.' });
+    if (!canManageChecklistItem(req.user, tpl)) {
+      return res.status(403).json({ error: true, message: 'Only the person who added this item or an admin can edit it.' });
+    }
+
+    // Keep the old schedule for earlier days when the repeat option changes
+    const todayStr = getLocalDateStr();
+    const before = getChecklistSchedule(tpl, todayStr);
+    const { frequency, weekdays, start_date } = parsed.value;
+    if (JSON.stringify(before) !== JSON.stringify({ frequency, weekdays, start_date })) {
+      const past = (tpl.past_schedules || []).filter(p => p.until < todayStr);
+      if ((tpl.past_schedules || []).some(p => p.until === todayStr)) {
+        past.push(tpl.past_schedules.find(p => p.until === todayStr));
+      } else if (String(tpl.created_at || '').substring(0, 10) < todayStr) {
+        past.push({ ...before, until: todayStr });
+      }
+      tpl.past_schedules = past;
+    }
+    Object.assign(tpl, parsed.value, { updated_by: req.user.id, updated_at: getLocalDateTimeStr() });
+    await saveDailyChecklistStore(store);
+    res.json({ error: false, message: 'Checklist item updated' });
+  } catch (err) {
+    res.status(500).json({ error: true, message: err.message });
   }
+});
+
+// Remove a checklist item (its creator or an admin)
+app.delete('/api/checklists/items/:itemId', authMiddleware, async (req, res) => {
   try {
     const { itemId } = req.params;
     const store = await getDailyChecklistStore();
-    store.templates = (store.templates || []).filter(t => t.id !== itemId);
+    const tpl = store.templates.find(t => t.id === itemId);
+    if (!tpl) return res.status(404).json({ error: true, message: 'Checklist item not found.' });
+    if (!canManageChecklistItem(req.user, tpl)) {
+      return res.status(403).json({ error: true, message: 'Only the person who added this item or an admin can delete it.' });
+    }
+    store.templates = store.templates.filter(t => t.id !== itemId);
     await saveDailyChecklistStore(store);
     res.json({ error: false, message: 'Checklist item removed' });
   } catch (err) {
@@ -10136,6 +10311,10 @@ app.post('/api/checklists/check', authMiddleware, async (req, res) => {
       return res.status(403).json({ error: true, message: 'You can only update your own daily checklist.' });
     }
 
+    if (!isChecklistDue(tpl, dateStr, await getHolidayCalendarConfig())) {
+      return res.status(400).json({ error: true, message: 'This item is not due on that date. Please refresh.' });
+    }
+
     if (!store.logs[dateStr]) store.logs[dateStr] = {};
     if (!store.logs[dateStr][ownerUid]) store.logs[dateStr][ownerUid] = {};
     const prev = store.logs[dateStr][ownerUid][item_id] || {};
@@ -10144,7 +10323,11 @@ app.post('/api/checklists/check', authMiddleware, async (req, res) => {
     const nowUaeHHMM = nowUaeFull.substring(11, 16);
     const nextChecked = checked !== undefined ? Boolean(checked) : Boolean(prev.checked);
     const stampedTime = nextChecked ? (prev.checked && prev.checked_at ? prev.checked_at : nowUaeHHMM) : '';
-    const isLate = Boolean(nextChecked && tpl.target_time && stampedTime && stampedTime > tpl.target_time);
+    const deadline = tpl.end_time || tpl.target_time;
+    const doneAfterDueDay = getChecklistSchedule(tpl, dateStr).frequency !== 'daily' && dateStr < nowUaeFull.substring(0, 10);
+    const isLate = prev.checked && nextChecked
+      ? Boolean(prev.is_late)
+      : Boolean(nextChecked && (doneAfterDueDay || (deadline && stampedTime > deadline)));
 
     store.logs[dateStr][ownerUid][item_id] = {
       checked: nextChecked,
@@ -10166,7 +10349,7 @@ app.post('/api/checklists/check', authMiddleware, async (req, res) => {
   }
 });
 
-// Nudge / Remind one or all employees with pending daily checklist items
+// Nudge / Remind one or all employees with pending checklist items
 app.post('/api/checklists/remind', authMiddleware, async (req, res) => {
   if (!req.user.isAdminOrHasAllDataAccess && !req.user.isStrictAdmin) {
     return res.status(403).json({ error: true, message: 'Admin / Manager only.' });
@@ -10176,7 +10359,7 @@ app.post('/api/checklists/remind', authMiddleware, async (req, res) => {
     const targetUserId = req.body?.user_id ? Number(req.body.user_id) : null;
     const store = await getDailyChecklistStore();
     const activeTemplates = (store.templates || []).filter(t => t && t.is_active !== false);
-    const dateLogs = (store.logs && store.logs[dateStr]) || {};
+    const calCfg = await getHolidayCalendarConfig();
 
     const byUser = new Map();
     activeTemplates.forEach(t => {
@@ -10188,15 +10371,15 @@ app.post('/api/checklists/remind', authMiddleware, async (req, res) => {
 
     const brand = await getEmailBranding();
     let reminded = 0;
-    for (const [uid, items] of byUser.entries()) {
-      const uLog = dateLogs[uid] || {};
-      const pending = items.filter(it => !(uLog[it.id] && uLog[it.id].checked));
+    for (const [uid, userTemplates] of byUser.entries()) {
+      const items = getChecklistEntries(userTemplates, store, dateStr, calCfg);
+      const pending = items.filter(it => !it.log.checked);
       if (pending.length === 0) continue;
 
       const detailCard = buildExecutiveDetailTable([
         { label: 'Date', value: dateStr, bold: true },
         { label: 'Pending Items', value: `${pending.length} of ${items.length} remaining`, bold: true },
-        { label: 'Unchecked Tasks', value: pending.map(p => `• ${p.title}${p.target_time ? ` (${formatTime12h(p.target_time)})` : ''}`).join('<br>') }
+        { label: 'Unchecked Tasks', value: describePendingChecklist(pending) }
       ], { accentColor: brand.accent_color, headerBg: brand.header_bg });
 
       await notifyUsersAndSendEmail({
@@ -10205,11 +10388,11 @@ app.post('/api/checklists/remind', authMiddleware, async (req, res) => {
         type: 'task',
         type_id: 0,
         action: 'reminder',
-        title: `✅ Daily Checklist Reminder: ${pending.length} item(s) pending`,
-        message: `${req.user.first_name} reminded you to complete ${pending.length} pending daily checklist item(s) for ${dateStr}: ${pending.map(p => p.title).join(', ')}.`,
-        emailSubject: `[Action Required] ${pending.length} Daily Checklist Item(s) Pending — ${dateStr}`,
+        title: `✅ Checklist Reminder: ${pending.length} item(s) pending`,
+        message: `${req.user.first_name} reminded you to complete ${pending.length} pending checklist item(s) for ${dateStr}: ${pending.map(p => p.tpl.title).join(', ')}.`,
+        emailSubject: `[Action Required] ${pending.length} Checklist Item(s) Pending — ${dateStr}`,
         emailHtml: `
-          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${req.user.first_name} ${req.user.last_name || ''}</strong> sent a reminder regarding your pending mandatory daily checklist items:</p>
+          <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${req.user.first_name} ${req.user.last_name || ''}</strong> sent a reminder regarding your pending mandatory checklist items:</p>
           ${detailCard}
         `,
         user_ids: [uid],
@@ -10322,7 +10505,7 @@ app.get('/api/checklists/kpi', authMiddleware, async (req, res) => {
       for (const dStr of workingDates) {
         if (isUserOnLeave(dStr)) continue;
         // Only count items that existed on or before this date
-        const dueItems = items.filter(it => !it.created_at || String(it.created_at).substring(0, 10) <= dStr);
+        const dueItems = items.filter(it => (!it.created_at || String(it.created_at).substring(0, 10) <= dStr) && isChecklistDue(it, dStr, calCfg));
         if (dueItems.length === 0) continue;
 
         activeWorkingDays++;

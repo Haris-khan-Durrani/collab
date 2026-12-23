@@ -5587,7 +5587,7 @@ window.switchTab = function(tabName) {
     overview: 'Executive Summary & Today\'s Schedule',
     projects: 'Projects Management',
     tasks: 'Tasks & Time-Slot Execution',
-    checklists: 'Daily Mandatory Checklists',
+    checklists: 'Checklists',
     meetings: 'Meetings & Agendas',
     'hr-calendar': 'User Calendar & Availability (HR)',
     team: 'Team Members & Workload',
@@ -5678,6 +5678,48 @@ window.setChecklistSubtab = function(tab) {
   }
 };
 
+function formatChecklistDate(dateStr) {
+  return new Date(dateStr + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+function checklistRepeatText(it) {
+  if (it.frequency === 'weekly') {
+    return `Weekly: ${BREAK_WEEKDAYS.filter(([d]) => it.weekdays.includes(d)).map(([, name]) => name).join(', ')}`;
+  }
+  if (it.frequency === 'daily') return 'Daily';
+  const [, m, d] = it.start_date.split('-').map(Number);
+  if (it.frequency === 'monthly') return `Monthly: day ${d}`;
+  if (it.frequency === 'quarterly') return `Every 3 months: day ${d}`;
+  return `Yearly: ${d} ${new Date(Date.UTC(2024, m - 1, 1)).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}`;
+}
+
+// "Daily • 9:00 – 9:30 AM • Added by Haris Khan"
+function checklistMetaHtml(it) {
+  const time = !it.target_time ? '' : (it.end_time ? formatTimeRange(it.target_time, it.end_time) : formatTime12h(it.target_time));
+  const creator = Number(it.created_by) === Number(state.user?.id) ? 'you' : it.created_by_name;
+  return `
+    <div class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+      ${it.overdue && !it.checked ? `<strong class="text-red-600 dark:text-red-400">Overdue since ${formatChecklistDate(it.due_date)}</strong> • ` : ''}${[checklistRepeatText(it), time, creator ? `Added by <strong class="text-slate-700 dark:text-slate-200">${escapeHtml(creator)}</strong>` : ''].filter(Boolean).join(' • ')}
+    </div>
+  `;
+}
+
+// Edit and Delete, only for the person who added the item and admins. The column stays for managers so rows line up.
+function checklistActionsHtml(it, keepSpace) {
+  if (!it.can_manage) return keepSpace ? '<div class="hidden md:block w-24 shrink-0"></div>' : '';
+  return `
+    <div class="w-24 shrink-0 flex items-center justify-end gap-1">
+      <button type="button" onclick="openChecklistItemModal('${it.id}')" class="px-1.5 py-1 rounded text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40">Edit</button>
+      <button type="button" onclick="deleteChecklistItem('${it.id}')" class="px-1.5 py-1 rounded text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40">Delete</button>
+    </div>
+  `;
+}
+
+function findChecklistItem(itemId) {
+  const data = checklistState.lastData || {};
+  return [...(data.items || []), ...(data.laterItems || [])].find(i => i.id === itemId);
+}
+
 window.loadDailyChecklists = async function() {
   const dateEl = document.getElementById('cl-date-input');
   const dateStr = dateEl?.value || (typeof getUaeNow === 'function' ? getUaeNow().dateStr : localDateStr(new Date()));
@@ -5694,7 +5736,7 @@ window.loadDailyChecklists = async function() {
     const offEl = document.getElementById('cl-offday-banner');
     if (offEl) {
       if (res.offDay && res.offDay.isOff) {
-        offEl.textContent = `🏖 ${dateStr} is marked as ${res.offDay.label}. Mandatory daily checklists are paused for KPI on off-days/holidays.`;
+        offEl.textContent = `🏖 ${dateStr} is marked as ${res.offDay.label}. Checklists are paused for KPI on off-days/holidays.`;
         offEl.classList.remove('hidden');
       } else {
         offEl.classList.add('hidden');
@@ -5710,7 +5752,7 @@ window.loadDailyChecklists = async function() {
     const pill = document.getElementById('cl-header-pill');
     if (pill) pill.textContent = `${doneCount} / ${totalCount} Done`;
     const ownerEl = document.getElementById('cl-owner-name');
-    if (ownerEl) ownerEl.textContent = `${res.selectedUser?.name || 'My'} — Daily Checklist`;
+    if (ownerEl) ownerEl.textContent = `${res.selectedUser?.name || 'My'} — Checklist`;
     const bar = document.getElementById('cl-progress-bar');
     if (bar) bar.style.width = `${pct}%`;
     const pctEl = document.getElementById('cl-progress-pct');
@@ -5719,36 +5761,48 @@ window.loadDailyChecklists = async function() {
     const listEl = document.getElementById('cl-items-list');
     if (listEl) {
       if (items.length === 0) {
-        listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">No daily checklist items assigned to <strong>${escapeHtml(res.selectedUser?.name || 'this user')}</strong> yet.${res.isAdminView ? ' Click <strong>+ Add Item</strong> above to create one.' : ''}</div>`;
+        listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500">Nothing due for <strong>${escapeHtml(res.selectedUser?.name || 'this user')}</strong> on this date.${res.isAdminView ? ' Click <strong>+ Add Item</strong> above to create one.' : ''}</div>`;
       } else {
         listEl.innerHTML = items.map(it => {
-          const targetBadge = it.target_time ? `<span class="ml-1.5 text-slate-400 font-normal">(${formatTime12h(it.target_time)})</span>` : '';
           const timeBadge = it.checked
             ? `<span class="font-bold ${it.is_late ? 'text-amber-600' : 'text-emerald-600'}">✓ ${formatTime12h(it.checked_at)}${it.is_late ? ' • Late' : ''}</span>`
             : `<button type="button" onclick="toggleChecklistItem('${it.id}', true)" class="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Mark Done</button>`;
           return `
             <div class="px-4 py-2.5 flex flex-wrap md:flex-nowrap items-center gap-3 text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/30">
-              <label class="flex items-center gap-2.5 min-w-[230px] flex-1 cursor-pointer">
+              <label class="flex items-start gap-2.5 min-w-[230px] flex-1 cursor-pointer">
                 <input type="checkbox" ${it.checked ? 'checked' : ''} onchange="toggleChecklistItem('${it.id}', this.checked)"
-                  class="w-4 h-4 rounded text-emerald-600 cursor-pointer shrink-0" />
+                  class="w-4 h-4 mt-0.5 rounded text-emerald-600 cursor-pointer shrink-0" />
                 <div class="min-w-0">
-                  <span class="font-semibold text-slate-900 dark:text-white ${it.checked ? 'line-through opacity-60' : ''}">${escapeHtml(it.title)}</span>
-                  ${targetBadge}
+                  <div class="font-semibold text-slate-900 dark:text-white ${it.checked ? 'line-through opacity-60' : ''}">${escapeHtml(it.title)}</div>
+                  ${checklistMetaHtml(it)}
                 </div>
               </label>
               <input id="cl-remark-${it.id}" type="text" value="${escapeHtml(it.comment || '')}"
                 onblur="saveChecklistRemark('${it.id}')"
                 placeholder="Add short remark / proof note..."
                 class="w-full md:w-64 px-2.5 py-1 rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs text-slate-800 dark:text-white" />
-              <div class="shrink-0 flex items-center justify-end gap-2 w-36">
-                ${timeBadge}
-                ${res.isAdminView ? `<button type="button" onclick="deleteChecklistItem('${it.id}')" title="Remove item" class="text-slate-400 hover:text-red-600 font-bold">✕</button>` : ''}
-              </div>
+              <div class="shrink-0 flex items-center justify-end gap-2 md:min-w-[8rem]">${timeBadge}</div>
+              ${checklistActionsHtml(it, res.isAdminView)}
             </div>
           `;
         }).join('');
       }
     }
+
+    // Weekly, monthly... items that aren't due on this date
+    const later = res.laterItems || [];
+    document.getElementById('cl-later-wrap').classList.toggle('hidden', !later.length);
+    document.getElementById('cl-later-title').textContent = `Not due on this date (${later.length})`;
+    document.getElementById('cl-later-list').innerHTML = later.map(it => `
+      <div class="px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+        <div class="min-w-0 flex-1">
+          <div class="font-semibold text-slate-900 dark:text-white">${escapeHtml(it.title)}</div>
+          ${checklistMetaHtml(it)}
+        </div>
+        <span class="text-slate-600 dark:text-slate-300">${it.next_due ? `Next: ${formatChecklistDate(it.next_due)}` : ''}</span>
+        ${checklistActionsHtml(it, res.isAdminView)}
+      </div>
+    `).join('');
 
     // View 2: Compact Team Board (Admin)
     const board = res.teamBoard || [];
@@ -5756,7 +5810,7 @@ window.loadDailyChecklists = async function() {
     if (sumEl) {
       const fullDone = board.filter(u => u.pct === 100).length;
       const inProg = board.filter(u => u.pct > 0 && u.pct < 100).length;
-      const notStart = board.filter(u => u.pct === 0).length;
+      const notStart = board.filter(u => u.total > 0 && u.pct === 0).length;
       sumEl.innerHTML = `
         <span><strong>${board.length}</strong> Staff</span>
         <span class="text-emerald-600"><strong>${fullDone}</strong> Complete</span>
@@ -5767,12 +5821,12 @@ window.loadDailyChecklists = async function() {
     const tbody = document.getElementById('cl-team-tbody');
     if (tbody) {
       if (board.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">No daily checklists created yet. Click <strong>+ Add Item</strong> to assign daily SOPs to any employee.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">No checklists created yet. Click <strong>+ Add Item</strong> to assign one to any employee.</td></tr>`;
       } else {
         tbody.innerHTML = board.map(u => {
           const barCls = u.pct === 100 ? 'bg-emerald-500' : (u.pct > 0 ? 'bg-amber-500' : 'bg-red-500');
-          const txtCls = u.pct === 100 ? 'text-emerald-600' : (u.pct > 0 ? 'text-amber-600' : 'text-red-600');
-          const statusLbl = u.pct === 100 ? 'Complete' : (u.pct > 0 ? 'Pending' : 'Not Started');
+          const txtCls = !u.total ? 'text-slate-500' : u.pct === 100 ? 'text-emerald-600' : (u.pct > 0 ? 'text-amber-600' : 'text-red-600');
+          const statusLbl = !u.total ? 'Nothing due' : (u.pct === 100 ? 'Complete' : (u.pct > 0 ? 'Pending' : 'Not Started'));
           return `
             <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/40">
               <td class="py-2.5 px-3">
@@ -5792,7 +5846,7 @@ window.loadDailyChecklists = async function() {
               <td class="py-2.5 px-3 text-slate-500 max-w-[240px] truncate">${escapeHtml(u.latest_comment || '—')}</td>
               <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
                 <button type="button" onclick="inspectUserChecklist(${u.user_id})" class="text-blue-600 hover:underline font-semibold">View</button>
-                ${u.pct < 100 ? `<button type="button" onclick="remindChecklistPending(${u.user_id})" title="Send Email + WhatsApp reminder" class="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold">🔔</button>` : ''}
+                ${u.total && u.pct < 100 ? `<button type="button" onclick="remindChecklistPending(${u.user_id})" title="Send Email + WhatsApp reminder" class="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold">🔔</button>` : ''}
               </td>
             </tr>
           `;
@@ -5811,7 +5865,8 @@ window.inspectUserChecklist = function(userId) {
 };
 
 window.toggleChecklistItem = async function(itemId, checked) {
-  const dateStr = document.getElementById('cl-date-input')?.value || '';
+  // An overdue item is saved on the day it was due
+  const dateStr = findChecklistItem(itemId)?.due_date || document.getElementById('cl-date-input')?.value || '';
   const comment = document.getElementById(`cl-remark-${itemId}`)?.value.trim() || '';
   try {
     const res = await apiFetch('/api/checklists/check', {
@@ -5819,14 +5874,15 @@ window.toggleChecklistItem = async function(itemId, checked) {
       body: JSON.stringify({ item_id: itemId, date: dateStr, checked: Boolean(checked), comment })
     });
     showToast(res.message || 'Updated');
-    await loadDailyChecklists();
   } catch (err) {
     showToast(err.message, 'error');
   }
+  await loadDailyChecklists();
 };
 
 window.saveChecklistRemark = async function(itemId) {
-  const dateStr = document.getElementById('cl-date-input')?.value || '';
+  // An overdue item is saved on the day it was due
+  const dateStr = findChecklistItem(itemId)?.due_date || document.getElementById('cl-date-input')?.value || '';
   const comment = document.getElementById(`cl-remark-${itemId}`)?.value.trim() || '';
   const item = (checklistState.lastData?.items || []).find(i => i.id === itemId);
   if (!item || (item.comment || '') === comment) return;
@@ -5842,20 +5898,38 @@ window.saveChecklistRemark = async function(itemId) {
   }
 };
 
-window.openChecklistItemModal = function() {
+window.openChecklistItemModal = function(itemId = null) {
+  const it = itemId ? findChecklistItem(itemId) : null;
+  checklistState.editingId = it ? it.id : null;
+  const viewedDate = document.getElementById('cl-date-input').value || getUaeNow().dateStr;
+
   const sel = document.getElementById('cl-new-user');
-  if (sel) {
-    const curSelected = document.getElementById('cl-user-select')?.value || '';
-    sel.innerHTML = (state.meta?.users || []).map(u =>
-      `<option value="${u.id}">${escapeHtml(`${u.first_name || ''} ${u.last_name || ''}`.trim())}</option>`
-    ).join('');
-    if (curSelected) sel.value = curSelected;
-  }
-  const tEl = document.getElementById('cl-new-title');
-  if (tEl) tEl.value = '';
-  const tmEl = document.getElementById('cl-new-time');
-  if (tmEl) tmEl.value = '';
-  document.getElementById('checklist-item-modal')?.classList.remove('hidden');
+  sel.innerHTML = (state.meta?.users || []).map(u =>
+    `<option value="${u.id}">${escapeHtml(`${u.first_name || ''} ${u.last_name || ''}`.trim())}</option>`
+  ).join('');
+  sel.value = String(it ? it.user_id : (document.getElementById('cl-user-select').value || state.user?.id));
+  sel.disabled = Boolean(it);
+
+  document.getElementById('cl-modal-title').textContent = it ? 'Edit Checklist Item' : 'Add Checklist Item';
+  document.getElementById('cl-new-title').value = it ? it.title : '';
+  document.getElementById('cl-new-time').value = it ? it.target_time : '';
+  document.getElementById('cl-new-end-time').value = it ? it.end_time : '';
+  document.getElementById('cl-new-mandatory').checked = it ? it.is_mandatory : true;
+  document.getElementById('cl-new-frequency').value = it ? it.frequency : 'daily';
+  document.getElementById('cl-new-start-date').value = (it && it.start_date) || viewedDate;
+  document.getElementById('cl-new-weekdays').innerHTML = breakWeekdayPickerHtml(
+    it && it.weekdays.length ? it.weekdays : [new Date(viewedDate + 'T12:00:00Z').getUTCDay()]
+  );
+  syncChecklistFrequency();
+  document.getElementById('checklist-item-modal').classList.remove('hidden');
+};
+
+window.syncChecklistFrequency = function() {
+  const freq = document.getElementById('cl-new-frequency').value;
+  document.getElementById('cl-new-weekdays-wrap').classList.toggle('hidden', freq !== 'weekly');
+  document.getElementById('cl-new-start-wrap').classList.toggle('hidden', freq === 'daily' || freq === 'weekly');
+  document.getElementById('cl-new-start-hint').textContent =
+    `Repeats on the same date ${{ monthly: 'every month', quarterly: 'every 3 months', yearly: 'every year' }[freq] || ''}. If that is an off day, it moves to the next working day.`;
 };
 
 window.closeChecklistItemModal = function() {
@@ -5863,7 +5937,8 @@ window.closeChecklistItemModal = function() {
 };
 
 window.deleteChecklistItem = async function(itemId) {
-  if (!confirm('Remove this daily checklist item?')) return;
+  const title = findChecklistItem(itemId)?.title || 'this item';
+  if (!confirm(`Delete "${title}"? Its past results will also leave the KPI Scorecard.`)) return;
   try {
     await apiFetch(`/api/checklists/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
     showToast('Checklist item removed');
@@ -5940,7 +6015,7 @@ window.exportChecklistKpiCsv = function() {
   if (!data || !data.scorecard || !data.scorecard.length) {
     return showToast('No KPI data to export.', 'error');
   }
-  const header = ['Employee', 'Role', 'Daily Items', 'Working Days', 'Completed', 'Expected', 'Completion %', 'On-Time %', 'Perfect Days', 'Missed', 'Grade'];
+  const header = ['Employee', 'Role', 'Items', 'Working Days', 'Completed', 'Expected', 'Completion %', 'On-Time %', 'Perfect Days', 'Missed', 'Grade'];
   const lines = [header.join(',')];
   data.scorecard.forEach(r => {
     lines.push([
@@ -9247,14 +9322,19 @@ function bindEvents() {
       user_id: Number(document.getElementById('cl-new-user')?.value),
       title: document.getElementById('cl-new-title')?.value.trim(),
       target_time: document.getElementById('cl-new-time')?.value || '',
+      end_time: document.getElementById('cl-new-end-time').value,
+      frequency: document.getElementById('cl-new-frequency').value,
+      weekdays: readBreakWeekdays(document.getElementById('cl-new-weekdays')),
+      start_date: document.getElementById('cl-new-start-date').value,
       is_mandatory: Boolean(document.getElementById('cl-new-mandatory')?.checked)
     };
     try {
-      const res = await apiFetch('/api/checklists/items', {
-        method: 'POST',
+      const editingId = checklistState.editingId;
+      const res = await apiFetch(`/api/checklists/items${editingId ? `/${encodeURIComponent(editingId)}` : ''}`, {
+        method: editingId ? 'PUT' : 'POST',
         body: JSON.stringify(payload)
       });
-      showToast(res.message || 'Checklist item added!');
+      showToast(res.message || 'Checklist item saved');
       closeChecklistItemModal();
       const sel = document.getElementById('cl-user-select');
       if (sel && payload.user_id) sel.value = String(payload.user_id);

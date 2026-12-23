@@ -207,7 +207,7 @@
           <button data-tab="checklists" class="nav-tab w-full flex items-center justify-between px-3 py-2.5 lg:py-2 rounded-lg text-xs font-medium transition text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60">
             <span class="flex items-center gap-2.5">
               <i data-lucide="list-checks" class="w-4 h-4"></i>
-              <span>Daily Checklists</span>
+              <span>Checklists</span>
             </span>
             <span id="nav-checklists-badge" class="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold">SOP</span>
           </button>
@@ -1002,7 +1002,7 @@
           <!-- Single-Line Compact Header Bar -->
           <div class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
             <div class="flex flex-wrap items-center gap-2.5">
-              <span class="text-sm font-bold text-slate-900 dark:text-white">✅ Daily Checklists</span>
+              <span class="text-sm font-bold text-slate-900 dark:text-white">✅ Checklists</span>
               <input type="date" id="cl-date-input" onchange="loadDailyChecklists()"
                 class="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-800 dark:text-white" />
               <select id="cl-user-select" onchange="loadDailyChecklists()" class="hidden px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-800 dark:text-white max-w-[180px]"></select>
@@ -1037,7 +1037,7 @@
           <div id="cl-view-my" class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden shadow-xs">
             <div class="px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-3">
               <div class="text-xs font-bold text-slate-800 dark:text-white">
-                <span id="cl-owner-name">My Daily Checklist</span>
+                <span id="cl-owner-name">My Checklist</span>
                 <span class="font-normal text-slate-500"> &bull; Auto-stamps exact UAE (GMT+4) time on check-off</span>
               </div>
               <div class="flex items-center gap-2.5 min-w-[180px]">
@@ -1048,6 +1048,10 @@
               </div>
             </div>
             <div id="cl-items-list" class="divide-y divide-slate-200 dark:divide-slate-700"></div>
+            <details id="cl-later-wrap" class="hidden border-t border-slate-200 dark:border-slate-700">
+              <summary id="cl-later-title" class="px-4 py-2.5 cursor-pointer text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-50/70 dark:bg-slate-900/40"></summary>
+              <div id="cl-later-list" class="divide-y divide-slate-200 dark:divide-slate-700"></div>
+            </details>
           </div>
 
           <!-- VIEW 2: COMPACT TEAM COMPLIANCE BOARD (ADMIN / MANAGER) -->
@@ -1099,7 +1103,7 @@
                 <thead>
                   <tr class="border-b border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/50 text-[10px] font-bold uppercase text-slate-400">
                     <th class="py-2.5 px-3">Employee</th>
-                    <th class="py-2.5 px-2 text-center">Daily Items</th>
+                    <th class="py-2.5 px-2 text-center">Items</th>
                     <th class="py-2.5 px-2 text-center">Working Days</th>
                     <th class="py-2.5 px-3 text-center">Completion %</th>
                     <th class="py-2.5 px-3 text-center">On-Time %</th>
@@ -1117,8 +1121,8 @@
           <div id="checklist-item-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
             <div class="w-full max-w-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
               <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
-                <h3 class="text-sm font-bold text-slate-900 dark:text-white">✅ Add Mandatory Daily Checklist Item</h3>
-                <button type="button" onclick="closeChecklistItemModal()" class="text-slate-400 hover:text-slate-700 text-lg font-bold">&times;</button>
+                <h3 id="cl-modal-title" class="text-sm font-bold text-slate-900 dark:text-white">Add Checklist Item</h3>
+                <button type="button" onclick="closeChecklistItemModal()" aria-label="Close" class="text-slate-400 hover:text-slate-700 text-lg font-bold">&times;</button>
               </div>
               <form id="checklist-item-form" class="p-5 space-y-3.5 text-xs">
                 <div>
@@ -1126,25 +1130,47 @@
                   <select id="cl-new-user" required class="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold"></select>
                 </div>
                 <div>
-                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Daily Checklist Item Title *</label>
+                  <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">What needs to be done *</label>
                   <input type="text" id="cl-new-title" required placeholder="e.g. Morning Website & WhatsApp Bot Health Check"
                     class="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600" />
                 </div>
+                <div>
+                  <label for="cl-new-frequency" class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">How often *</label>
+                  <select id="cl-new-frequency" onchange="syncChecklistFrequency()" class="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold">
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                    <option value="quarterly">Every 3 months</option>
+                    <option value="yearly">Yearly</option>
+                  </select>
+                </div>
+                <div id="cl-new-weekdays-wrap" class="hidden">
+                  <div class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">On which days *</div>
+                  <div id="cl-new-weekdays" class="flex flex-wrap gap-1"></div>
+                </div>
+                <div id="cl-new-start-wrap" class="hidden">
+                  <label for="cl-new-start-date" class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">First due date *</label>
+                  <input type="date" id="cl-new-start-date" class="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold" />
+                  <p id="cl-new-start-hint" class="mt-1 text-[11px] text-slate-500 dark:text-slate-400"></p>
+                </div>
                 <div class="grid grid-cols-2 gap-3">
                   <div>
-                    <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Target Deadline (Optional)</label>
+                    <label for="cl-new-time" class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Start Time</label>
                     <input type="time" id="cl-new-time" class="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold" />
                   </div>
-                  <div class="flex items-end pb-2">
-                    <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
-                      <input type="checkbox" id="cl-new-mandatory" checked class="rounded text-emerald-600" />
-                      <span>Mandatory Daily</span>
-                    </label>
+                  <div>
+                    <label for="cl-new-end-time" class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">End Time</label>
+                    <input type="time" id="cl-new-end-time" class="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 font-semibold" />
                   </div>
                 </div>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400">Done after the end time counts as late.</p>
+                <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
+                  <input type="checkbox" id="cl-new-mandatory" checked class="rounded text-emerald-600" />
+                  <span>Mandatory</span>
+                </label>
                 <div class="pt-3 border-t border-slate-200 dark:border-slate-700 flex justify-end gap-2">
                   <button type="button" onclick="closeChecklistItemModal()" class="px-3.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 font-semibold">Cancel</button>
-                  <button type="submit" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Save Daily Item</button>
+                  <button type="submit" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Save</button>
                 </div>
               </form>
             </div>
