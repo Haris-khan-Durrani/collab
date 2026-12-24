@@ -60,20 +60,77 @@ async function getMeetingGovernanceStore() {
     const [rows] = await pool.query("SELECT value FROM settings WHERE variable = 'ceo_meeting_governance' LIMIT 1");
     if (rows.length && rows[0].value) {
       const parsed = JSON.parse(rows[0].value);
-      return {
+      return rememberGovernanceBase({
         recurringRules: Array.isArray(parsed.recurringRules) ? parsed.recurringRules : [],
         records: parsed.records && typeof parsed.records === 'object' ? parsed.records : {}
-      };
+      });
     }
   } catch (e) {
     console.warn('Load meeting governance store warning:', e.message);
   }
-  return { recurringRules: [], records: {} };
+  return rememberGovernanceBase({ recurringRules: [], records: {} });
 }
 
-async function saveMeetingGovernanceStore(store) {
-  const jsonStr = JSON.stringify(store);
-  const [rows] = await pool.query("SELECT id FROM settings WHERE variable = 'ceo_meeting_governance' LIMIT 1");
+// Every loaded store remembers what it looked like, so that saving writes only what the caller changed.
+// Without this, a slow job (cron, Google sync) would overwrite a cancellation made while it was running.
+const governanceBase = new WeakMap();
+function rememberGovernanceBase(store) {
+  governanceBase.set(store, JSON.stringify(store));
+  return store;
+}
+
+// Applies the changes between base and mine to latest, field by field
+function mergeGovernanceItem(base, mine, latest) {
+  if (!base || !latest) return mine;
+  const out = { ...latest };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(mine)])) {
+    if (JSON.stringify(base[key]) === JSON.stringify(mine[key])) continue;
+    if (key === 'excluded_dates') {
+      const before = base[key] || [];
+      const now = mine[key] || [];
+      out[key] = [...new Set([...(latest[key] || []).filter(d => now.includes(d) || !before.includes(d)), ...now.filter(d => !before.includes(d))])];
+    } else if (key in mine) {
+      out[key] = mine[key];
+    } else {
+      delete out[key];
+    }
+  }
+  return out;
+}
+
+function mergeGovernanceMaps(base, mine, latest) {
+  const out = { ...latest };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(mine)])) {
+    if (JSON.stringify(base[key]) === JSON.stringify(mine[key])) continue;
+    if (!mine[key]) delete out[key];
+    else if (!base[key] || latest[key]) out[key] = mergeGovernanceItem(base[key], mine[key], latest[key]);
+    // else: someone deleted it meanwhile, so it stays deleted
+  }
+  return out;
+}
+
+let governanceSaveQueue = Promise.resolve();
+
+function saveMeetingGovernanceStore(store) {
+  const run = governanceSaveQueue.then(() => writeMeetingGovernanceStore(store));
+  governanceSaveQueue = run.catch(() => {});
+  return run;
+}
+
+async function writeMeetingGovernanceStore(store) {
+  const [rows] = await pool.query("SELECT id, value FROM settings WHERE variable = 'ceo_meeting_governance' LIMIT 1");
+  const baseStr = governanceBase.get(store);
+  const mineStr = JSON.stringify(store);
+  let jsonStr = mineStr;
+  if (baseStr && rows[0]?.value && rows[0].value !== baseStr) {
+    const [base, latest, mine] = [baseStr, rows[0].value, mineStr].map(v => JSON.parse(v));
+    const byId = list => Object.fromEntries((list || []).map(r => [r.id, r]));
+    jsonStr = JSON.stringify({
+      recurringRules: Object.values(mergeGovernanceMaps(byId(base.recurringRules), byId(mine.recurringRules), byId(latest.recurringRules))),
+      records: mergeGovernanceMaps(base.records, mine.records, latest.records || {})
+    });
+  }
+  governanceBase.set(store, mineStr);
   if (rows.length) {
     await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_meeting_governance'", [jsonStr]);
   } else {
@@ -634,6 +691,7 @@ async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, 
     const st = String(startTime || '10:00').substring(0, 5);
     const en = String(endTime || '11:00').substring(0, 5);
     const body = {
+      status: 'confirmed',
       summary: title,
       description: description || `Scheduled via Task Manager (Meeting #${meetingId})`,
       start: { dateTime: `${date}T${st}:00+04:00`, timeZone: APP_TIMEZONE },
@@ -680,19 +738,96 @@ async function syncMeetingToGoogleCalendar({ meetingId, title, date, startTime, 
   }
 }
 
+// Returns 'off' (Google not connected), 'removed' or 'failed'
 async function deleteGoogleCalendarEvent(eventId) {
-  if (!eventId) return;
+  if (!eventId) return 'off';
   try {
     const cfg = await getGoogleCalendarSettings();
-    if (!cfg.enabled || !cfg.refresh_token) return;
+    if (!cfg.enabled || !cfg.refresh_token) return 'off';
     const token = await getValidGoogleAccessToken(cfg);
-    if (!token) return;
+    if (!token) return 'failed'; // already logged
     const calId = encodeURIComponent(cfg.calendar_id || 'primary');
-    await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(eventId)}?sendUpdates=all`, {
+    const resp = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(eventId)}?sendUpdates=all`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15000)
     });
-  } catch { /* ignore */ }
+    externalGcalCache.clear();
+    if (resp.ok || resp.status === 404 || resp.status === 410) return 'removed'; // 404/410: it was already gone
+    const data = await resp.json().catch(() => ({}));
+    addCronLog('GCAL_ERR', `Could not remove a Google Calendar event: ${data.error?.message || resp.status}`);
+    return 'failed';
+  } catch (err) {
+    addCronLog('GCAL_ERR', `Could not remove a Google Calendar event: ${err.message}`);
+    return 'failed';
+  }
+}
+
+// ---- Single dates of a repeating meeting ----
+// A series is ONE recurring event in Google (rule.google_event_id). Cancelling or changing one date removes only that
+// date from the series; a changed date then gets its own event and remembers its series date in google_detached_from.
+
+// Removes one date from the recurring Google event. Same return values as deleteGoogleCalendarEvent.
+async function removeGoogleSeriesDate(seriesEventId, dateStr) {
+  try {
+    const cfg = await getGoogleCalendarSettings();
+    if (!cfg.enabled || !cfg.refresh_token) return 'off';
+    const token = await getValidGoogleAccessToken(cfg);
+    if (!token) return 'failed';
+    const calId = encodeURIComponent(cfg.calendar_id || 'primary');
+    const params = new URLSearchParams({
+      timeMin: `${dateStr}T00:00:00+04:00`,
+      timeMax: `${addDaysToDateStr(dateStr, 1)}T00:00:00+04:00`
+    });
+    const resp = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(seriesEventId)}/instances?${params}`,
+      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) }
+    );
+    if (resp.status === 404 || resp.status === 410) return 'removed';
+    const data = await resp.json();
+    if (!resp.ok) {
+      addCronLog('GCAL_ERR', `Could not find ${dateStr} in the Google Calendar series: ${data.error?.message || resp.status}`);
+      return 'failed';
+    }
+    const instance = (data.items || []).find(ev => ev.status !== 'cancelled' &&
+      toUaeDateTimeParts(ev.originalStartTime?.dateTime || ev.originalStartTime?.date)?.date === dateStr);
+    return instance ? deleteGoogleCalendarEvent(instance.id) : 'removed';
+  } catch (err) {
+    addCronLog('GCAL_ERR', `Could not remove ${dateStr} from the Google Calendar series: ${err.message}`);
+    return 'failed';
+  }
+}
+
+// The meeting's own Google event, or null when it is only a date inside the series event
+function getOwnGoogleEventId(rec, rule) {
+  return rec?.google_event_id && rec.google_event_id !== rule?.google_event_id ? rec.google_event_id : null;
+}
+
+function isDetachedOccurrence(rec) {
+  return Boolean(rec?.google_detached_from) || Number(rec?.postponed_count) > 0;
+}
+
+// Takes one meeting off Google Calendar: its own event and, for a repeating meeting, that date of the series
+async function removeMeetingFromGoogle({ ownEventId, seriesEventId, dateStr, detached }) {
+  const results = [];
+  if (ownEventId) results.push(await deleteGoogleCalendarEvent(ownEventId));
+  if (seriesEventId && !detached) results.push(await removeGoogleSeriesDate(seriesEventId, dateStr));
+  return results.includes('failed') ? 'failed' : (results.includes('removed') ? 'removed' : 'off');
+}
+
+// RRULE plus an EXDATE for every cancelled, deleted or moved date, so that syncing the series doesn't bring them back
+function buildGoogleSeriesRecurrence(rule, records, calCfg, fromDate) {
+  const rrule = buildGoogleCalendarRRule(rule.frequency, calCfg, rule.interval_count, rule.interval_unit, rule.weekdays);
+  if (!rrule) return null;
+  const dates = new Set((rule.excluded_dates || []).map(d => String(d).substring(0, 10)));
+  Object.values(records || {}).forEach(rec => {
+    if (!rec || rec.recurring_rule_id !== rule.id || !isDetachedOccurrence(rec)) return;
+    dates.add(rec.google_detached_from || String(rec.postponed_history?.[0]?.from_date_time || '').substring(0, 10));
+  });
+  const time = String(rule.start_time || '10:00').substring(0, 5).replace(':', '') + '00';
+  const exdates = [...dates].filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= fromDate).sort()
+    .map(d => `${d.replace(/-/g, '')}T${time}`);
+  return exdates.length ? [...rrule, `EXDATE;TZID=${APP_TIMEZONE}:${exdates.join(',')}`] : rrule;
 }
 
 const externalGcalCache = new Map(); // key: `${start}__${end}` -> { fetchedAt, events }
@@ -861,7 +996,7 @@ async function queryGoogleFreeBusy(dateStr, emails = []) {
   }
 }
 
-function buildIcsEventString({ uid, title, date, startTime, endTime, description = '', organizerEmail = 'noreply@docman.ae', attendees = [] }) {
+function buildIcsEventString({ uid, title, date, startTime, endTime, description = '', organizerEmail = 'noreply@docman.ae', attendees = [], cancelled = false }) {
   const dClean = String(date || '').replace(/-/g, '');
   const stClean = String(startTime || '10:00').replace(/:/g, '').substring(0, 4) + '00';
   const enClean = String(endTime || '11:00').replace(/:/g, '').substring(0, 4) + '00';
@@ -875,7 +1010,7 @@ function buildIcsEventString({ uid, title, date, startTime, endTime, description
     'VERSION:2.0',
     'PRODID:-//Task Manager//UAE Schedule Engine//EN',
     'CALSCALE:GREGORIAN',
-    'METHOD:REQUEST',
+    `METHOD:${cancelled ? 'CANCEL' : 'REQUEST'}`,
     'BEGIN:VEVENT',
     `UID:${uid}@taskmanager.docman.ae`,
     `DTSTAMP:${dtStamp}`,
@@ -885,7 +1020,8 @@ function buildIcsEventString({ uid, title, date, startTime, endTime, description
     `DESCRIPTION:${esc(description)}`,
     `ORGANIZER:mailto:${organizerEmail}`,
     ...attLines,
-    'STATUS:CONFIRMED',
+    ...(cancelled ? ['SEQUENCE:9'] : []),
+    `STATUS:${cancelled ? 'CANCELLED' : 'CONFIRMED'}`,
     'END:VEVENT',
     'END:VCALENDAR'
   ].join('\r\n');
@@ -1770,7 +1906,7 @@ async function notifyUsersAndSendEmail({
                 mailPayload.attachments = [{
                   filename: 'invite.ics',
                   content: icsAttachment,
-                  contentType: 'text/calendar; charset=utf-8; method=REQUEST'
+                  contentType: `text/calendar; charset=utf-8; method=${icsAttachment.includes('METHOD:CANCEL') ? 'CANCEL' : 'REQUEST'}`
                 }];
               }
               try {
@@ -5736,6 +5872,17 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
       postponed_at: new Date().toISOString().replace('T', ' ').substring(0, 16)
     };
 
+    const seriesRule = (govStore.recurringRules || []).find(r =>
+      (rec.recurring_rule_id && r.id === rec.recurring_rule_id) ||
+      (r.is_active && String(r.title || '').trim().toLowerCase() === String(mt.title || '').trim().toLowerCase())
+    );
+    const ownGoogleEventId = getOwnGoogleEventId(rec, seriesRule);
+    const leaveSeriesEventId = !isDetachedOccurrence(rec) && seriesRule?.google_event_id ? seriesRule.google_event_id : null;
+    if (leaveSeriesEventId) {
+      rec.google_event_id = ownGoogleEventId;
+      rec.google_detached_from = oldStart.substring(0, 10);
+    }
+
     rec.status = 'postponed';
     rec.postponed_count = Number(rec.postponed_count || 0) + 1;
     rec.postponed_history = [...(Array.isArray(rec.postponed_history) ? rec.postponed_history : []), historyEntry];
@@ -5829,8 +5976,8 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
     }
     addCronLog('POSTPONE', `Postponed "${mt.title}" (#${meetingId}) to ${new_date} ${new_start_time} — notifying ${pIds.length} team member(s) & ${guestsList.length} guest(s)`);
 
-    // Sync postponed/rescheduled slot directly to Google Calendar
-    syncMeetingToGoogleCalendar({
+    // Sync the new slot to Google Calendar; a repeating meeting first leaves its series on the old date
+    (leaveSeriesEventId ? removeGoogleSeriesDate(leaveSeriesEventId, oldStart.substring(0, 10)) : Promise.resolve()).then(() => syncMeetingToGoogleCalendar({
       meetingId,
       title: mt.title,
       date: new_date,
@@ -5839,9 +5986,9 @@ app.put('/api/meetings/:id/postpone', authMiddleware, async (req, res) => {
       description: `${modeTpl.plainTextLine}\n${rec.agenda_notes || ''}${reason ? `\nRescheduled Reason: ${reason}` : ''}`.trim(),
       location: modeTpl.locationStr,
       attendeeEmails: postponeEmails,
-      existingEventId: rec.google_event_id || null
-    }).then(async (gRes) => {
-      if (gRes && gRes.eventId && !rec.google_event_id) {
+      existingEventId: ownGoogleEventId
+    })).then(async (gRes) => {
+      if (gRes && gRes.eventId && gRes.eventId !== ownGoogleEventId) {
         const latestGov = await getMeetingGovernanceStore();
         if (latestGov.records[meetingId]) {
           latestGov.records[meetingId].google_event_id = gRes.eventId;
@@ -5914,14 +6061,17 @@ app.put('/api/meetings/:id/cancel', authMiddleware, async (req, res) => {
       if (!matchedRule.excluded_dates.includes(mtDate)) matchedRule.excluded_dates.push(mtDate);
     }
 
-    // Remove single-occurrence event from Google Calendar (do not delete a shared master recurring series event)
-    if (rec.google_event_id && (!matchedRule || matchedRule.google_event_id !== rec.google_event_id)) {
-      deleteGoogleCalendarEvent(rec.google_event_id).catch(() => {});
-      rec.google_event_id = null;
-      rec.google_html_link = null;
-    }
+    const googleRemoval = {
+      ownEventId: getOwnGoogleEventId(rec, matchedRule),
+      seriesEventId: matchedRule?.google_event_id || null,
+      dateStr: mtDate,
+      detached: isDetachedOccurrence(rec)
+    };
+    rec.google_event_id = null;
+    rec.google_html_link = null;
 
     await saveMeetingGovernanceStore(govStore);
+    const googleResult = await removeMeetingFromGoogle(googleRemoval);
 
     // Gather ALL participants (meeting_user + attendance + recurring rule + creator)
     const [mUsers] = await pool.query('SELECT user_id FROM meeting_user WHERE meeting_id = ?', [meetingId]);
@@ -5945,6 +6095,18 @@ app.put('/api/meetings/:id/cancel', authMiddleware, async (req, res) => {
       rec.cancelled_reason ? { label: 'Reason', value: rec.cancelled_reason } : null
     ], { accentColor: '#dc2626', headerBg: brandCancel.header_bg });
 
+    // Cancels the copy that attendees added from the invite.ics e-mail
+    const [[organizer]] = await pool.query('SELECT email FROM users WHERE id = ? LIMIT 1', [Number(mt.user_id) || 0]);
+    const cancelIcs = buildIcsEventString({
+      uid: `meeting-${meetingId}`,
+      title: mt.title,
+      date: mtDate,
+      startTime: mtStart,
+      endTime: mtEnd,
+      organizerEmail: organizer?.email || 'noreply@docman.ae',
+      cancelled: true
+    });
+
     const shouldNotify = send_email_notification !== false && send_email_notification !== 'false';
     if (pIds.length > 0) {
       await notifyUsersAndSendEmail({
@@ -5960,6 +6122,7 @@ app.put('/api/meetings/:id/cancel', authMiddleware, async (req, res) => {
           <p style="margin:0 0 8px 0;color:#4a443a;"><strong>${actorName}</strong> has cancelled the following scheduled meeting. No attendance is required:</p>
           ${cancelDetailCard}
         `,
+        icsAttachment: cancelIcs,
         user_ids: pIds,
         send_email: shouldNotify
       });
@@ -5978,7 +6141,7 @@ app.put('/api/meetings/:id/cancel', authMiddleware, async (req, res) => {
     addCronLog('CANCEL_MEETING', `Cancelled "${mt.title}" (#${meetingId}) on ${mtDate} — notified ${pIds.length} team member(s) & ${guestsList.length} guest(s)`);
     res.json({
       error: false,
-      message: `Meeting "${mt.title}" cancelled & ${pIds.length} attendee(s) notified`
+      message: `Meeting "${mt.title}" cancelled & ${pIds.length} attendee(s) notified${googleResult === 'removed' ? ', removed from Google Calendar' : ''}${googleResult === 'failed' ? '. It could not be removed from Google Calendar — see the log in Auto-Cron & Emails' : ''}`
     });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
@@ -6338,6 +6501,29 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       }
     }
 
+    // Google Calendar: changing one date of a series takes that date out of the series event and gives it its own event
+    const editedRec = govStore.records[meetingId];
+    const isSeriesSync = Boolean(update_recurring_series && matchedRule);
+    const editOwnEventId = getOwnGoogleEventId(rec, matchedRule);
+    const emailKey = list => (list || []).map(g => String(g.email || '').trim().toLowerCase()).filter(Boolean).sort().join();
+    const seriesModeTpl = formatMeetingModeTemplate(matchedRule?.meeting_mode || 'on_location', matchedRule?.meeting_mode_detail || '');
+    const isPlainSeriesDate = Boolean(!isSeriesSync && matchedRule?.google_event_id && !editOwnEventId && !isDetachedOccurrence(rec));
+    const differsFromSeries = isPlainSeriesDate && (
+      finalDate !== origDate ||
+      finalTitle !== matchedRule.title ||
+      finalStart.substring(0, 5) !== String(matchedRule.start_time).substring(0, 5) ||
+      finalEnd.substring(0, 5) !== String(matchedRule.end_time).substring(0, 5) ||
+      [...finalUserIds].sort().join() !== (matchedRule.user_ids || []).map(Number).sort().join() ||
+      emailKey(finalGuests) !== emailKey(matchedRule.guests) ||
+      editModeTpl.mode !== seriesModeTpl.mode || editModeTpl.detail !== seriesModeTpl.detail
+    );
+    if (differsFromSeries) {
+      editedRec.google_event_id = null;
+      editedRec.google_detached_from = origDate;
+    } else if (isSeriesSync) {
+      editedRec.google_detached_from = null;
+    }
+
     await saveMeetingGovernanceStore(govStore);
 
     // Sync edited meeting (or entire recurring series with RRULE) to Google Calendar
@@ -6345,13 +6531,13 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [finalUserIds])
       : [[]];
     const editAttEmails = [...editAttRows.map(r => r.email), ...finalGuests.map(g => g.email).filter(Boolean)];
-    const isSeriesSync = Boolean(update_recurring_series && matchedRule);
     const editRecurrence = isSeriesSync
-      ? buildGoogleCalendarRRule(matchedRule.frequency, editCalCfg, matchedRule.interval_count, matchedRule.interval_unit, matchedRule.weekdays)
+      ? buildGoogleSeriesRecurrence(matchedRule, govStore.records, editCalCfg, finalDate)
       : null;
     const targetGcalEventId = isSeriesSync
       ? (matchedRule.google_event_id || rec.google_event_id || null)
-      : (rec.google_event_id || null);
+      : editOwnEventId;
+    const detachedToResync = []; // postponed or individually edited dates keep their own event
 
     // If updating a recurring series, clean up any old per-occurrence Google Calendar events so old times never linger
     if (isSeriesSync) {
@@ -6361,6 +6547,10 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
         if (!rObj || !rObj.google_event_id) continue;
         if (keepId && rObj.google_event_id === keepId) continue;
         const belongs = (rObj.recurring_rule_id && rObj.recurring_rule_id === matchedRule.id) || Number(mKey) === meetingId;
+        if (belongs && Number(mKey) !== meetingId && isDetachedOccurrence(rObj)) {
+          detachedToResync.push({ id: Number(mKey), eventId: rObj.google_event_id });
+          continue;
+        }
         if (belongs && rObj.google_event_id !== targetGcalEventId) {
           deleteGoogleCalendarEvent(rObj.google_event_id).catch(() => {});
           rObj.google_event_id = null;
@@ -6370,7 +6560,8 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       await saveMeetingGovernanceStore(govStore);
     }
 
-    syncMeetingToGoogleCalendar({
+    const skipGoogle = editedRec.status === 'cancelled' || (isPlainSeriesDate && !differsFromSeries);
+    if (!skipGoogle) (differsFromSeries ? removeGoogleSeriesDate(matchedRule.google_event_id, origDate) : Promise.resolve()).then(() => syncMeetingToGoogleCalendar({
       meetingId,
       title: finalTitle,
       date: finalDate,
@@ -6381,7 +6572,7 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
       attendeeEmails: editAttEmails,
       existingEventId: targetGcalEventId,
       recurrence: editRecurrence
-    }).then(async (gRes) => {
+    })).then(async (gRes) => {
       if (gRes && gRes.eventId) {
         const latestGov = await getMeetingGovernanceStore();
         let changed = false;
@@ -6399,6 +6590,20 @@ app.put('/api/meetings/:id', authMiddleware, async (req, res) => {
           }
         }
         if (changed) await saveMeetingGovernanceStore(latestGov);
+      }
+      for (const d of detachedToResync) {
+        const [[row]] = await pool.query('SELECT * FROM meetings WHERE id = ? AND DATE(start_date_time) >= ?', [d.id, getLocalDateStr()]);
+        if (!row) continue;
+        await syncMeetingToGoogleCalendar({
+          meetingId: d.id,
+          title: row.title,
+          date: String(row.start_date_time).substring(0, 10),
+          startTime: String(row.start_date_time).substring(11, 16),
+          endTime: String(row.end_date_time).substring(11, 16),
+          location: editModeTpl.locationStr,
+          attendeeEmails: editAttEmails,
+          existingEventId: d.eventId
+        });
       }
     }).catch(() => {});
 
@@ -7002,20 +7207,23 @@ app.delete('/api/meetings/:id', authMiddleware, async (req, res) => {
       }
     }
 
+    const googleRemoval = {
+      ownEventId: getOwnGoogleEventId(rec, matchedRule),
+      seriesEventId: matchedRule?.google_event_id || null, // already cleared when the whole series is deleted
+      dateStr: String(deletedMt?.start_date_time || '').substring(0, 10),
+      detached: isDetachedOccurrence(rec) || rec?.status === 'cancelled'
+    };
     if (rec) {
-      const gEventId = rec.google_event_id;
-      if (gEventId && (!matchedRule || matchedRule.google_event_id !== gEventId)) {
-        deleteGoogleCalendarEvent(gEventId).catch(() => {});
-      }
       delete govStore.records[id];
       govChanged = true;
     }
     if (govChanged) await saveMeetingGovernanceStore(govStore);
+    const googleResult = await removeMeetingFromGoogle(googleRemoval);
     res.json({
       error: false,
-      message: deleteSeries && matchedRule
+      message: (deleteSeries && matchedRule
         ? `Recurring series stopped & ${deletedCount} upcoming meeting(s) deleted`
-        : 'Meeting deleted'
+        : 'Meeting deleted') + (googleResult === 'failed' ? '. It could not be removed from Google Calendar — see the log in Auto-Cron & Emails' : '')
     });
   } catch (err) {
     res.status(500).json({ error: true, message: err.message });
@@ -9096,7 +9304,8 @@ app.get('/api/calendar/feed/:scope/:token.ics', async (req, res) => {
       `X-WR-TIMEZONE:${APP_TIMEZONE}`
     ];
 
-    meetings.forEach(m => {
+    const { records: feedRecords } = await getMeetingGovernanceStore();
+    meetings.filter(m => feedRecords[m.id]?.status !== 'cancelled').forEach(m => {
       const d = String(m.start_date_time).substring(0, 10).replace(/-/g, '');
       const st = String(m.start_date_time).substring(11, 16).replace(/:/g, '') + '00';
       const en = String(m.end_date_time).substring(11, 16).replace(/:/g, '') + '00';
@@ -9334,8 +9543,11 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
         ? await pool.query('SELECT email FROM users WHERE id IN (?) AND email IS NOT NULL', [ruleUserIds])
         : [[]];
       const guestEmails = (rule.guests || []).map(g => g.email).filter(Boolean);
-      const startAnchor = computeNextRecurringSlotDate(rule, calCfg.pause_recurring_meetings ? calCfg : null) || todayStr;
-      const rrule = buildGoogleCalendarRRule(rule.frequency, calCfg, rule.interval_count, rule.interval_unit, rule.weekdays);
+      // Start at the first upcoming date of the series, including dates already saved as meetings. Off-day shifts are left
+      // out for weekly or longer series, because a shifted start would move every later Google date too.
+      const startAnchor = getUpcomingSeriesSlots(rule, rule.frequency === 'daily' ? calCfg : null, null)[0]?.date ||
+        computeNextRecurringSlotDate(rule, calCfg.pause_recurring_meetings ? calCfg : null) || todayStr;
+      const rrule = buildGoogleSeriesRecurrence(rule, govStore.records, calCfg, startAnchor);
       const resSync = await syncMeetingToGoogleCalendar({
         meetingId: `rule_${rule.id}`,
         title: rule.title,
@@ -9366,7 +9578,17 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
     for (const m of meetings) {
       const rec = govStore.records[m.id] || { meeting_id: m.id };
       const titleKey = String(m.title || '').trim().toLowerCase();
-      if ((rec.recurring_rule_id && syncedRuleIds.has(rec.recurring_rule_id)) || syncedRuleTitles.has(titleKey)) {
+      const ownEventId = rec.google_event_id && !activeSeriesEventIds.has(rec.google_event_id) ? rec.google_event_id : null;
+      if (rec.status === 'cancelled') {
+        if (ownEventId && await deleteGoogleCalendarEvent(ownEventId) === 'removed') {
+          govStore.records[m.id] = { ...rec, google_event_id: null, google_html_link: null };
+          govChanged = true;
+          cleanedDuplicates++;
+        }
+        continue;
+      }
+      // Postponed or individually edited dates of a series keep their own event
+      if (!isDetachedOccurrence(rec) && ((rec.recurring_rule_id && syncedRuleIds.has(rec.recurring_rule_id)) || syncedRuleTitles.has(titleKey))) {
         // Delete stale individual Google Calendar event if it's not the master recurring series event
         if (rec.google_event_id && !activeSeriesEventIds.has(rec.google_event_id)) {
           await deleteGoogleCalendarEvent(rec.google_event_id);
@@ -9389,7 +9611,7 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
         endTime: String(m.end_date_time).substring(11, 16),
         description: rec.agenda_notes || '',
         attendeeEmails: [...uRows.map(r => r.email), ...guestEmails],
-        existingEventId: rec.google_event_id || null
+        existingEventId: ownEventId
       });
       if (resSync && resSync.eventId) {
         govStore.records[m.id] = { ...rec, google_event_id: resSync.eventId, google_html_link: resSync.htmlLink };
@@ -9399,6 +9621,8 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
     }
 
     // 3. Also scan Google Calendar directly for any orphaned duplicate events matching synced recurring series titles
+    const keepEventIds = new Set(activeSeriesEventIds);
+    Object.values(govStore.records).forEach(r => { if (r?.google_event_id && isDetachedOccurrence(r)) keepEventIds.add(r.google_event_id); });
     try {
       const calIdEnc = encodeURIComponent(cfg.calendar_id || 'primary');
       const timeMin = encodeURIComponent(`${todayStr}T00:00:00+04:00`);
@@ -9412,7 +9636,7 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
         for (const ev of items) {
           if (!ev || !ev.id || ev.status === 'cancelled') continue;
           const evTitleKey = String(ev.summary || '').trim().toLowerCase();
-          if (syncedRuleTitles.has(evTitleKey) && !activeSeriesEventIds.has(ev.id)) {
+          if (syncedRuleTitles.has(evTitleKey) && !keepEventIds.has(ev.id) && !activeSeriesEventIds.has(ev.recurringEventId)) {
             await deleteGoogleCalendarEvent(ev.id);
             cleanedDuplicates++;
           }

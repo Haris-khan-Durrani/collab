@@ -207,7 +207,9 @@ async function enterDashboard() {
   setTaskViewMode(state.taskViewMode, false);
   applyRoleBasedVisibility();
 
+  showTabPanel(readPageAddress().tab); // the right page straight away, its data follows
   await loadAllData();
+  openPageFromAddress();
   await loadNotifications();
 
   // Poll notifications every 15 seconds so @mentions & task assignments appear live
@@ -290,6 +292,7 @@ async function handleLogout() {
   state.user = null;
   clearBreakCaches();
   localStorage.removeItem('ceo_token');
+  history.replaceState(null, '', location.pathname); // the next person starts on the first page
   showLoginScreen();
 }
 
@@ -1706,6 +1709,7 @@ state.meetingsTabMode = state.meetingsTabMode || 'calendar';
 
 window.setMeetingsTabMode = function(mode) {
   state.meetingsTabMode = mode;
+  updatePageAddress();
   const views = {
     calendar: ['meetings-subview-calendar', 'btn-meetings-view-calendar'],
     availability: ['meetings-subview-availability', 'btn-meetings-view-availability'],
@@ -5555,6 +5559,66 @@ window.switchTab = function(tabName) {
   }
 
   state.activeTab = tabName;
+  showTabPanel(tabName);
+  if (tabName === 'email-settings') {
+    loadEmailSettings();
+  } else if (tabName === 'meetings') {
+    setMeetingsTabMode(state.meetingsTabMode || 'calendar');
+  } else if (tabName === 'hr-calendar') {
+    initHrUserCalendar();
+  } else if (tabName === 'overview') {
+    loadOverviewChecklist();
+  } else if (tabName === 'checklists') {
+    initDailyChecklistsTab();
+  } else if (tabName === 'team') {
+    setTeamTabMode(workloadReportState.tabMode || 'workload');
+  }
+  updatePageAddress();
+};
+
+// ---- The open page is kept in the address (e.g. #meetings/availability), so reload and the Back button work ----
+let restoringPage = false;
+
+function updatePageAddress() {
+  if (restoringPage || !state.user) return;
+  const sub = {
+    meetings: state.meetingsTabMode,
+    checklists: checklistState.subtab,
+    'email-settings': state.settingsSubtab
+  }[state.activeTab];
+  const hash = `#${state.activeTab}${sub ? `/${sub}` : ''}`;
+  if (hash === location.hash) return;
+  const samePage = location.hash.slice(1).split('/')[0] === state.activeTab;
+  history[samePage || !location.hash ? 'replaceState' : 'pushState'](null, '', hash);
+}
+
+// The page named in the address, or the Executive Summary when it is unknown or not allowed for this user
+function readPageAddress() {
+  const [tab, sub = ''] = location.hash.slice(1).split('/');
+  const navBtn = Array.from(document.querySelectorAll('.nav-tab')).find(b => b.dataset.tab === tab);
+  return navBtn && !navBtn.classList.contains('hidden') ? { tab, sub } : { tab: 'overview', sub: '' };
+}
+
+function openPageFromAddress() {
+  const { tab, sub } = readPageAddress();
+  restoringPage = true;
+  try {
+    if (tab === 'meetings' && ['calendar', 'availability', 'list', 'report'].includes(sub)) state.meetingsTabMode = sub;
+    if (tab === 'checklists' && ['my', 'team', 'kpi'].includes(sub)) checklistState.subtab = sub;
+    switchTab(tab);
+    if (tab === 'email-settings') switchSettingsSubtab(sub);
+  } finally {
+    restoringPage = false;
+  }
+  updatePageAddress();
+}
+
+window.addEventListener('popstate', () => {
+  if (state.user) openPageFromAddress();
+});
+
+// Shows a page and highlights it in the menus, without loading its data
+function showTabPanel(tabName) {
   document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
   document.getElementById(`tab-${tabName}`)?.classList.remove('hidden');
 
@@ -5600,20 +5664,7 @@ window.switchTab = function(tabName) {
     activity: 'System Audit Log & Leave Approvals'
   };
   document.getElementById('page-title').textContent = titles[tabName] || 'Task Manager';
-  if (tabName === 'email-settings') {
-    loadEmailSettings();
-  } else if (tabName === 'meetings') {
-    setMeetingsTabMode(state.meetingsTabMode || 'calendar');
-  } else if (tabName === 'hr-calendar') {
-    initHrUserCalendar();
-  } else if (tabName === 'overview') {
-    loadOverviewChecklist();
-  } else if (tabName === 'checklists') {
-    initDailyChecklistsTab();
-  } else if (tabName === 'team') {
-    setTeamTabMode(workloadReportState.tabMode || 'workload');
-  }
-};
+}
 
 // ============================================================================
 // TAB 3B: DAILY MANDATORY CHECKLISTS & MONTHLY / YEARLY KPI SCORECARD
@@ -5660,6 +5711,7 @@ window.setChecklistSubtab = function(tab) {
   const valid = ['my', 'team', 'kpi'];
   const target = valid.includes(tab) ? tab : 'my';
   checklistState.subtab = target;
+  updatePageAddress();
 
   ['my', 'team', 'kpi'].forEach(k => {
     document.getElementById(`cl-view-${k}`)?.classList.toggle('hidden', k !== target);
@@ -7541,6 +7593,8 @@ window.updateEmailBrandLivePreview = function() {
 window.switchSettingsSubtab = function(subtab) {
   const valid = ['smtp', 'whatsapp', 'gcal', 'ai', 'meeting-defaults', 'branding'];
   const target = valid.includes(subtab) ? subtab : 'smtp';
+  state.settingsSubtab = target;
+  updatePageAddress();
   const activeColors = {
     smtp: 'bg-blue-600 text-white shadow-sm border border-blue-600',
     whatsapp: 'bg-emerald-600 text-white shadow-sm border border-emerald-600',
