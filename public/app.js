@@ -328,6 +328,7 @@ async function loadAllData() {
     updateNavBadges();
 
     renderOverview();
+    loadOverviewChecklist();
     loadExecCalendarActivity();
     renderProjectsViews();
     renderTasksViews();
@@ -5605,6 +5606,8 @@ window.switchTab = function(tabName) {
     setMeetingsTabMode(state.meetingsTabMode || 'calendar');
   } else if (tabName === 'hr-calendar') {
     initHrUserCalendar();
+  } else if (tabName === 'overview') {
+    loadOverviewChecklist();
   } else if (tabName === 'checklists') {
     initDailyChecklistsTab();
   } else if (tabName === 'team') {
@@ -5856,6 +5859,101 @@ window.loadDailyChecklists = async function() {
   } catch (err) {
     showToast(err.message, 'error');
   }
+};
+
+// ---- "Today's Checklist" on the Executive Summary page ----
+let overviewChecklistItems = [];
+let overviewChecklistRequest = 0;
+
+window.loadOverviewChecklist = async function() {
+  if (!state.user) return;
+  const reqId = ++overviewChecklistRequest;
+  const box = document.getElementById('widget-checklist');
+  let res;
+  try {
+    res = await apiFetch(`/api/checklists?date=${getUaeNow().dateStr}&user_id=${state.user.id}`);
+  } catch (err) {
+    console.warn('Could not load today\'s checklist:', err.message);
+    return;
+  }
+  if (reqId !== overviewChecklistRequest) return;
+
+  const mine = res.items || [];
+  const team = (res.teamBoard || []).filter(u => u.total > 0 && u.user_id !== Number(state.user.id));
+  overviewChecklistItems = mine;
+  box.style.display = mine.length || team.length ? '' : 'none';
+
+  const mineDone = mine.filter(it => it.checked).length;
+  const teamDone = team.reduce((n, u) => n + u.done, 0);
+  const teamTotal = team.reduce((n, u) => n + u.total, 0);
+  document.getElementById('ov-cl-summary').textContent = [
+    res.offDay?.isOff ? `Off day: ${res.offDay.label}` : '',
+    mine.length ? `You: ${mineDone} of ${mine.length} done` : '',
+    team.length ? `Team: ${teamDone} of ${teamTotal} done` : ''
+  ].filter(Boolean).join(' • ');
+
+  document.getElementById('ov-cl-mine').innerHTML = mine.map(it => `
+    <div class="px-5 py-2.5 flex items-center gap-3 text-xs">
+      <label class="flex items-start gap-2.5 min-w-0 flex-1 cursor-pointer">
+        <input type="checkbox" ${it.checked ? 'checked' : ''} onchange="toggleOverviewChecklistItem(this, '${it.id}')"
+          class="w-4 h-4 mt-0.5 rounded text-emerald-600 cursor-pointer shrink-0" />
+        <div class="min-w-0">
+          <div class="font-semibold text-slate-900 dark:text-white ${it.checked ? 'line-through opacity-60' : ''}">${escapeHtml(it.title)}</div>
+          ${checklistMetaHtml(it)}
+        </div>
+      </label>
+      ${it.checked ? `<span class="shrink-0 font-bold ${it.is_late ? 'text-amber-600' : 'text-emerald-600'}">✓ ${formatTime12h(it.checked_at)}${it.is_late ? ' • Late' : ''}</span>` : ''}
+    </div>
+  `).join('');
+
+  const teamEl = document.getElementById('ov-cl-team');
+  teamEl.classList.toggle('hidden', !team.length);
+  teamEl.classList.toggle('border-t', mine.length > 0);
+  teamEl.innerHTML = team.map(u => {
+    const pending = u.pending || [];
+    return `
+      <button type="button" onclick="openChecklistFor(${u.user_id})" class="text-left p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-blue-400 text-xs flex flex-col gap-2">
+        <span class="w-full flex items-center justify-between gap-2">
+          <strong class="text-slate-900 dark:text-white truncate">${escapeHtml(u.name)}</strong>
+          <span class="shrink-0 font-semibold ${pending.length ? 'text-slate-600 dark:text-slate-300' : 'text-emerald-600'}">${pending.length ? `${u.done} of ${u.total} done` : '✓ All done'}</span>
+        </span>
+        <span class="block w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><span class="block h-full rounded-full bg-emerald-500" style="width:${u.pct}%"></span></span>
+        ${pending.length ? `<span class="block w-full space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+          ${pending.slice(0, 3).map(p => {
+            const time = !p.target_time ? '' : (p.end_time ? formatTimeRange(p.target_time, p.end_time) : formatTime12h(p.target_time));
+            return `<span class="block truncate" title="${escapeHtml(p.title)}">${p.overdue ? '<strong class="text-red-600 dark:text-red-400">Overdue</strong> ' : ''}${escapeHtml(p.title)}${time ? ` <span class="text-slate-500 dark:text-slate-400">(${time})</span>` : ''}</span>`;
+          }).join('')}
+          ${pending.length > 3 ? `<span class="block text-slate-500 dark:text-slate-400">+${pending.length - 3} more pending</span>` : ''}
+        </span>` : ''}
+      </button>
+    `;
+  }).join('');
+};
+
+window.toggleOverviewChecklistItem = async function(box, itemId) {
+  const it = overviewChecklistItems.find(i => i.id === itemId);
+  if (!it) return;
+  box.disabled = true;
+  try {
+    const res = await apiFetch('/api/checklists/check', {
+      method: 'POST',
+      body: JSON.stringify({ item_id: itemId, date: it.due_date, checked: box.checked, comment: it.comment })
+    });
+    showToast(res.message || 'Updated');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+  await loadOverviewChecklist();
+};
+
+// Opens the Checklists page on today's list of one person
+window.openChecklistFor = function(userId) {
+  document.getElementById('cl-date-input').value = getUaeNow().dateStr;
+  checklistState.subtab = 'my';
+  const sel = document.getElementById('cl-user-select');
+  sel.innerHTML = `<option value="${Number(userId)}"></option>`; // picked up as the current choice when the tab fills the list
+  sel.value = String(userId);
+  switchTab('checklists');
 };
 
 window.inspectUserChecklist = function(userId) {

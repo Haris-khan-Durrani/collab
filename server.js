@@ -10186,7 +10186,13 @@ app.get('/api/checklists', authMiddleware, async (req, res) => {
           total: items.length,
           pct: items.length ? Math.round((done / items.length) * 100) : 0,
           last_check: lastCheck,
-          latest_comment: latestComment
+          latest_comment: latestComment,
+          pending: items.filter(it => !it.log.checked).map(it => ({
+            title: it.tpl.title,
+            target_time: it.tpl.target_time || '',
+            end_time: it.tpl.end_time || '',
+            overdue: it.overdue
+          }))
         });
       }
       teamBoard.sort((a, b) => a.pct - b.pct || a.name.localeCompare(b.name));

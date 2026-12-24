@@ -424,6 +424,10 @@
             <span>Top Summary Cards</span>
           </label>
           <label class="flex items-center gap-1.5 cursor-pointer">
+            <input type="checkbox" class="widget-toggle rounded text-blue-600" data-target="widget-checklist" checked />
+            <span>Today's Checklist</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer">
             <input type="checkbox" class="widget-toggle rounded text-blue-600" data-target="widget-today-command" checked />
             <span>Today's Schedule, Meetings & Agendas</span>
           </label>
@@ -572,6 +576,19 @@
                 <span>Workspaces: <strong id="kpi-total-workspaces" class="text-slate-800 dark:text-slate-200">0</strong></span>
               </div>
             </div>
+          </div>
+
+          <!-- 1B. TODAY'S CHECKLIST (own items to tick off + team progress for managers), filled by loadOverviewChecklist() -->
+          <div id="widget-checklist" style="display:none" class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-800/60">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white">Today's Checklist</h3>
+                <p id="ov-cl-summary" class="text-xs text-slate-500 dark:text-slate-400 mt-0.5"></p>
+              </div>
+              <button type="button" onclick="openChecklistFor(state.user.id)" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700">Open Checklists</button>
+            </div>
+            <div id="ov-cl-mine" class="divide-y divide-slate-200 dark:divide-slate-700"></div>
+            <div id="ov-cl-team" class="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 max-h-[420px] overflow-y-auto custom-scrollbar"></div>
           </div>
 
           <!-- ===============================================================
