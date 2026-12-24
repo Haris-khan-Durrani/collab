@@ -441,6 +441,7 @@ async function getGoogleCalendarSettings() {
     token_expiry: 0,
     connected_email: '',
     sync_meetings: true,
+    sync_breaks: true,
     sync_tasks: false,
     show_external_events: true,
     remind_external_events: true,
@@ -456,6 +457,7 @@ async function getGoogleCalendarSettings() {
       ...parsed,
       enabled: Boolean(parsed.enabled),
       sync_meetings: parsed.sync_meetings !== false,
+      sync_breaks: parsed.sync_breaks !== false,
       sync_tasks: Boolean(parsed.sync_tasks),
       show_external_events: parsed.show_external_events !== false,
       remind_external_events: parsed.remind_external_events !== false,
@@ -481,6 +483,7 @@ async function saveGoogleCalendarSettings(input) {
     token_expiry: input.token_expiry !== undefined ? Number(input.token_expiry) : current.token_expiry,
     connected_email: input.connected_email !== undefined ? String(input.connected_email) : current.connected_email,
     sync_meetings: input.sync_meetings !== undefined ? Boolean(input.sync_meetings) : current.sync_meetings,
+    sync_breaks: input.sync_breaks !== undefined ? Boolean(input.sync_breaks) : current.sync_breaks,
     sync_tasks: input.sync_tasks !== undefined ? Boolean(input.sync_tasks) : current.sync_tasks,
     show_external_events: input.show_external_events !== undefined ? Boolean(input.show_external_events) : current.show_external_events,
     remind_external_events: input.remind_external_events !== undefined ? Boolean(input.remind_external_events) : current.remind_external_events,
@@ -864,7 +867,7 @@ async function fetchExternalGoogleCalendarEvents(rangeStart, rangeEnd, forceRefr
     const timeMin = encodeURIComponent(`${rangeStart}T00:00:00+04:00`);
     const timeMax = encodeURIComponent(`${rangeEnd}T23:59:59+04:00`);
     const resp = await fetch(
-      `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?timeMin=${timeMin}&timeMax=${timeMax}&singleEvents=true&orderBy=startTime&maxResults=250`,
+      `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?timeMin=${timeMin}&timeMax=${timeMax}&singleEvents=true&orderBy=startTime&maxResults=2500`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!resp.ok) return [];
@@ -1302,7 +1305,128 @@ function updateUserBreaks(mutator) {
     return next;
   });
   breakWriteQueue = run.catch(() => {});
+  run.then(() => syncBreaksToGoogle(true)).catch(() => {});
   return run;
+}
+
+// ---- Breaks in the connected Google Calendar ----
+// Quiet events: nobody is invited, no reminders, no e-mails, and the time is shown as free. Others see only "Break".
+// `settings.ceo_break_google_events` remembers the event of each break: { key: { event_id, calendar_id, hash } }
+let breakGoogleQueue = Promise.resolve();
+let breakGoogleRetryAt = 0;
+
+function syncBreaksToGoogle(now = false) {
+  if (!now && Date.now() < breakGoogleRetryAt) return Promise.resolve();
+  const run = breakGoogleQueue.then(async () => {
+    try {
+      await runBreakGoogleSync();
+      breakGoogleRetryAt = 0;
+    } catch (err) {
+      breakGoogleRetryAt = Date.now() + 10 * 60 * 1000; // the cron tries again in 10 minutes
+      addCronLog('GCAL_ERR', `Could not update breaks in Google Calendar: ${err.message}. Trying again in 10 minutes.`);
+    }
+  });
+  breakGoogleQueue = run;
+  return run;
+}
+
+async function runBreakGoogleSync() {
+  const cfg = await getGoogleCalendarSettings();
+  if (!cfg.enabled || !cfg.refresh_token) return;
+  const today = getLocalDateStr();
+  const calendarId = cfg.calendar_id || 'primary';
+
+  // 1. What should be in Google
+  const wanted = new Map();
+  if (cfg.sync_breaks) {
+    const breaks = await readUserBreaks();
+    const calCfg = await getHolidayCalendarConfig();
+    const ids = [...new Set(breaks.map(b => Number(b.user_id)))];
+    const [users] = ids.length
+      ? await pool.query('SELECT id, first_name, last_name FROM users WHERE status = 1 AND id IN (?)', [ids])
+      : [[]];
+    const names = new Map(users.map(u => [Number(u.id), `${u.first_name || ''} ${u.last_name || ''}`.trim()]));
+    const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    for (const b of breaks) {
+      const name = names.get(Number(b.user_id));
+      if (!name) continue;
+      let date = b.date;
+      let recurrence = null;
+      let days = [];
+      if (b.kind === 'recurring') {
+        days = (b.weekdays || []).filter(d => !(calCfg.weekly_off_days || []).includes(d));
+        if (!days.length) continue;
+        date = today;
+        while (!days.includes(new Date(date + 'T12:00:00Z').getUTCDay())) date = addDaysToDateStr(date, 1);
+        const time = b.start_time.replace(':', '') + '00';
+        const holidays = (calCfg.holidays || []).map(h => `${h.date.replace(/-/g, '')}T${time}`).sort();
+        recurrence = [`RRULE:FREQ=WEEKLY;BYDAY=${days.map(d => dayCodes[d]).join(',')}`];
+        if (holidays.length) recurrence.push(`EXDATE;TZID=${APP_TIMEZONE}:${holidays.join(',')}`);
+      } else if (b.date < today) {
+        continue;
+      }
+      const key = [b.user_id, b.kind, b.date || days.join(''), b.start_time, b.end_time].join('|');
+      const body = {
+        status: 'confirmed',
+        summary: `☕ ${name} – Break`,
+        description: 'Break time, added via Task Manager',
+        start: { dateTime: `${date}T${b.start_time}:00+04:00`, timeZone: APP_TIMEZONE },
+        end: { dateTime: `${date}T${b.end_time}:00+04:00`, timeZone: APP_TIMEZONE },
+        ...(recurrence ? { recurrence } : {}),
+        transparency: 'transparent',
+        colorId: '8',
+        reminders: { useDefault: false, overrides: [] }
+      };
+      wanted.set(key, { body, hash: JSON.stringify([body.summary, recurrence, calendarId, cfg.connected_email]) });
+    }
+  }
+
+  // 2. What is there already
+  const [rows] = await pool.query("SELECT id, value FROM settings WHERE variable = 'ceo_break_google_events' LIMIT 1");
+  const known = rows[0]?.value ? JSON.parse(rows[0].value) : {};
+  const isPast = key => key.split('|')[1] === 'once' && key.split('|')[2] < today;
+  const toRemove = Object.keys(known).filter(key => !wanted.has(key));
+  const toSave = [...wanted].filter(([key, w]) => known[key]?.hash !== w.hash);
+  if (!toRemove.length && !toSave.length) return;
+
+  const token = await getValidGoogleAccessToken(cfg);
+  if (!token) throw new Error('Google sign-in is no longer valid');
+  const request = async (method, calId, eventId, body) => {
+    const resp = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events${eventId ? `/${encodeURIComponent(eventId)}` : ''}?sendUpdates=none`,
+      {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+    if (resp.status === 404 || resp.status === 410) return null; // no longer in Google
+    const data = resp.status === 204 ? {} : await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error?.message || `Google answered ${resp.status}`);
+    return data;
+  };
+
+  // 3. Update Google; what succeeded is remembered even when a later step fails
+  try {
+    for (const key of toRemove) {
+      if (!isPast(key)) await request('DELETE', known[key].calendar_id, known[key].event_id);
+      delete known[key];
+    }
+    for (const [key, { body, hash }] of toSave) {
+      const old = known[key];
+      const sameCalendar = old && old.calendar_id === calendarId;
+      if (old && !sameCalendar) await request('DELETE', old.calendar_id, old.event_id).catch(() => {});
+      const saved = (sameCalendar && await request('PATCH', calendarId, old.event_id, body)) || await request('POST', calendarId, null, body);
+      if (!saved) throw new Error('the calendar was not found');
+      known[key] = { event_id: saved.id, calendar_id: calendarId, hash };
+    }
+    addCronLog('GCAL', `Updated breaks in Google Calendar (${toSave.length} saved, ${toRemove.length} removed)`);
+  } finally {
+    const json = JSON.stringify(known);
+    if (rows.length) await pool.query("UPDATE settings SET value = ?, updated_at = NOW() WHERE variable = 'ceo_break_google_events'", [json]);
+    else await pool.query("INSERT INTO settings (variable, value, created_at, updated_at) VALUES ('ceo_break_google_events', ?, NOW(), NOW())", [json]);
+  }
 }
 
 // Returns { value } or { error }
@@ -2856,6 +2980,7 @@ async function runAutomatedCronJobs(isManual = false) {
 // Start background cron loop every 60 seconds
 setInterval(() => {
   runAutomatedCronJobs(false);
+  syncBreaksToGoogle(); // does nothing when Google is already up to date
 }, 60 * 1000);
 
 // Run initial cron pass 4 seconds after boot
@@ -9337,6 +9462,36 @@ app.get('/api/calendar/feed/:scope/:token.ics', async (req, res) => {
       );
     });
 
+    // Breaks for the next 30 days: no alarm, shown as free
+    if (gcalCfg.sync_breaks) {
+      const today = getLocalDateStr();
+      const calCfg = await getHolidayCalendarConfig();
+      const allBreaks = await readUserBreaks();
+      const breakUserIds = [...new Set(allBreaks.map(b => Number(b.user_id)))].filter(id => !userIdFilter || id === userIdFilter);
+      const [breakUsers] = breakUserIds.length
+        ? await pool.query('SELECT id, first_name, last_name FROM users WHERE status = 1 AND id IN (?)', [breakUserIds])
+        : [[]];
+      for (const u of breakUsers) {
+        for (let i = 0; i < 30; i++) {
+          const date = addDaysToDateStr(today, i);
+          getBreaksOnDate(allBreaks, u.id, date, calCfg, null).forEach(b => {
+            const d = date.replace(/-/g, '');
+            lines.push(
+              'BEGIN:VEVENT',
+              `UID:break-${u.id}-${d}-${b.start_time.replace(':', '')}-${b.end_time.replace(':', '')}@taskmanager.docman.ae`,
+              `DTSTAMP:${dtStamp}`,
+              `DTSTART;TZID=${APP_TIMEZONE}:${d}T${b.start_time.replace(':', '')}00`,
+              `DTEND;TZID=${APP_TIMEZONE}:${d}T${b.end_time.replace(':', '')}00`,
+              `SUMMARY:${esc(userIdFilter ? '☕ Break' : `☕ ${`${u.first_name || ''} ${u.last_name || ''}`.trim()} – Break`)}`,
+              'TRANSP:TRANSPARENT',
+              'STATUS:CONFIRMED',
+              'END:VEVENT'
+            );
+          });
+        }
+      }
+    }
+
     lines.push('END:VCALENDAR');
     res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
     res.setHeader('Content-Disposition', 'inline; filename="task-manager-schedule.ics"');
@@ -9367,6 +9522,7 @@ app.get('/api/google-calendar/settings', authMiddleware, async (req, res) => {
         connected: Boolean(cfg.refresh_token),
         connected_email: cfg.connected_email || '',
         sync_meetings: cfg.sync_meetings,
+        sync_breaks: cfg.sync_breaks,
         sync_tasks: cfg.sync_tasks,
         show_external_events: cfg.show_external_events,
         remind_external_events: cfg.remind_external_events,
@@ -9386,6 +9542,7 @@ app.put('/api/google-calendar/settings', authMiddleware, async (req, res) => {
   }
   try {
     const saved = await saveGoogleCalendarSettings(req.body || {});
+    syncBreaksToGoogle(true);
     addCronLog('GCAL', `Saved Google Calendar settings (${saved.enabled ? 'ENABLED' : 'DISABLED'} • Calendar: ${saved.calendar_id})`);
     res.json({ error: false, message: 'Google Calendar settings saved!' });
   } catch (err) {
@@ -9522,6 +9679,7 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
     const cfg = await getGoogleCalendarSettings();
     const token = await getValidGoogleAccessToken(cfg);
     if (!token) return res.status(400).json({ error: true, message: 'Please connect Google Calendar first.' });
+    syncBreaksToGoogle(true);
 
     const todayStr = getLocalDateStr();
     const calCfg = await getHolidayCalendarConfig();
@@ -9627,7 +9785,7 @@ app.post('/api/google-calendar/sync-upcoming', authMiddleware, async (req, res) 
       const calIdEnc = encodeURIComponent(cfg.calendar_id || 'primary');
       const timeMin = encodeURIComponent(`${todayStr}T00:00:00+04:00`);
       const listResp = await fetch(
-        `https://www.googleapis.com/calendar/v3/calendars/${calIdEnc}/events?timeMin=${timeMin}&singleEvents=false&maxResults=250`,
+        `https://www.googleapis.com/calendar/v3/calendars/${calIdEnc}/events?timeMin=${timeMin}&singleEvents=false&maxResults=2500`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
       if (listResp.ok) {

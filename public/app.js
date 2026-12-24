@@ -7410,6 +7410,7 @@ window.loadEmailSettings = async function() {
       if (enEl) enEl.checked = Boolean(gc.enabled);
       const smEl = document.getElementById('gcal-sync-meetings');
       if (smEl) smEl.checked = gc.sync_meetings !== false;
+      document.getElementById('gcal-sync-breaks').checked = gc.sync_breaks !== false;
       const showExtEl = document.getElementById('gcal-show-external');
       if (showExtEl) showExtEl.checked = gc.show_external_events !== false;
       const remExtEl = document.getElementById('gcal-remind-external');
@@ -9401,6 +9402,7 @@ function bindEvents() {
     const payload = {
       enabled: document.getElementById('gcal-enabled').checked,
       sync_meetings: document.getElementById('gcal-sync-meetings').checked,
+      sync_breaks: document.getElementById('gcal-sync-breaks').checked,
       show_external_events: document.getElementById('gcal-show-external')?.checked !== false,
       remind_external_events: document.getElementById('gcal-remind-external')?.checked !== false,
       remind_external_guests: Boolean(document.getElementById('gcal-remind-external-guests')?.checked),
